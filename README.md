@@ -118,9 +118,18 @@ has to be loaded by hand.
   performances and patches are not touched; the effects are those of the
   performance the audition was built on. Select any performance on the synth
   to leave the audition.
-- For a RAM bank the editor first reads the bank's wave sequences from the
+- Anything that makes the synth select a performance ends the audition: its
+  front panel, or a program change from a keyboard or sequencer on the same
+  MIDI port. The synth then plays that performance again, and the editor
+  cannot see this. Play Alone Again in the green bar sends the audition once
+  more; selecting another wave sequence does too, as the performance goes
+  out with every audition.
+- To see what the editor sent, start it with `WS_MIDI_LOG` set to a file
+  path: every message sent is appended there with its time and first bytes.
+- For a RAM bank the editor then reads the bank's wave sequences from the
   synth (about six seconds, once per bank while Live stays on) and compares
-  them with the library. If they differ the synth still plays its own version
+  them with the library. The audition is sent before this, about two seconds
+  after the sequence is selected, and once more after it. If they differ the synth still plays its own version
   and the editor says which sequences differ; Send or Receive the list to
   bring the two in line.
 - When the other sequences of the bank match, edits to the open sequence can

@@ -209,11 +209,30 @@ public final class MIDIManager {
 
     private var outPort = MIDIPortRef()
 
+    /// With WS_MIDI_LOG set to a file path, every message sent is appended to
+    /// that file (time, length, first bytes), for finding out what a session
+    /// sent to the synth.
+    private static let logURL = ProcessInfo.processInfo.environment["WS_MIDI_LOG"].map { URL(fileURLWithPath: $0) }
+    private static let logStart = Date()
+    private static func log(_ bytes: [UInt8]) {
+        guard let logURL else { return }
+        let head = bytes.prefix(24).map { String(format: "%02X", $0) }.joined(separator: " ")
+        let text = bytes.count > 24 ? head + " …" : head
+        let line = String(format: "%8.3f  %5d  %@\n", Date().timeIntervalSince(logStart), bytes.count, text)
+        guard let data = line.data(using: .utf8) else { return }
+        if let handle = try? FileHandle(forWritingTo: logURL) {
+            handle.seekToEndOfFile(); handle.write(data); try? handle.close()
+        } else {
+            try? data.write(to: logURL)
+        }
+    }
+
     /// Sends a short message (under 256 bytes) in one packet through an output
     /// port, the way ordinary MIDI apps send notes. A second route to the driver,
     /// kept for diagnostics.
     public func sendPacket(_ bytes: [UInt8]) throws {
         guard destination != 0 else { throw WSError.midi("No MIDI output is selected.") }
+        Self.log(bytes)
         guard bytes.count < 256 else { throw WSError.midi("Message too long for a single packet.") }
         if outPort == 0 { MIDIOutputPortCreate(client, "Output" as CFString, &outPort) }
         var list = MIDIPacketList()
@@ -227,6 +246,7 @@ public final class MIDIManager {
     /// once CoreMIDI has handed every byte to the driver.
     public func send(_ bytes: [UInt8], completion: ((Bool) -> Void)? = nil) throws {
         guard destination != 0 else { throw WSError.midi("No MIDI output is selected.") }
+        Self.log(bytes)
 
         let buffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bytes.count)
         buffer.initialize(from: bytes, count: bytes.count)

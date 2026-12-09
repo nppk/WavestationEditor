@@ -160,6 +160,9 @@ struct WaveSequenceView: View {
                 Button("Write Edits to Synth…") { model.offerWaveWriting(bank: bank, slot: slot) }
                     .help("Compares the bank with the synth, then asks before anything is written")
             }
+            Button("Play Alone Again") { model.playWaveSequenceAlone(bank: bank, slot: slot) }
+                .help("Makes the synth play this wave sequence by itself again, for when it has gone back to a performance of its own")
+                .disabled(model.busy)
             Button { model.toggleAuditionNote() } label: {
                 Label(model.auditionNoteOn ? "Stop Note" : "Hold a Note", systemImage: model.auditionNoteOn ? "stop.fill" : "play.fill")
             }
