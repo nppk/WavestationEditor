@@ -47,6 +47,7 @@ struct WaveSequenceView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     header(sequence)
                     if !editable { readOnlyNote }
+                    if let note = model.waveLiveNote(bank: bank, slot: slot) { liveNote(note) }
                     GroupBox { timelineBox(sequence) }
                     HStack(alignment: .top, spacing: 12) {
                         GroupBox(stepTitle(sequence)) { stepControls(sequence).disabled(!editable) }
@@ -70,6 +71,7 @@ struct WaveSequenceView: View {
                 model.selectedSteps = [0]
             }
             .onChange(of: model.names(list)?[slot] ?? "") { draftName = $0 }
+            .onDisappear { model.stopAuditionNote() }
         } else {
             Text("This wave sequence has no steps.")
                 .foregroundStyle(.secondary)
@@ -145,6 +147,28 @@ struct WaveSequenceView: View {
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 6).fill(Theme.color(wire: bank).opacity(0.12)))
+    }
+
+    /// Shown while Live is on: what the synth is doing with this sequence,
+    /// and a button that holds a note for listening without a keyboard.
+    private func liveNote(_ text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "dot.radiowaves.left.and.right").foregroundStyle(.green)
+            Text(text).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            if model.canOfferWaveWriting(bank: bank, slot: slot) {
+                Button("Write Edits to Synth…") { model.offerWaveWriting(bank: bank, slot: slot) }
+                    .help("Compares the bank with the synth, then asks before anything is written")
+            }
+            Button { model.toggleAuditionNote() } label: {
+                Label(model.auditionNoteOn ? "Stop Note" : "Hold a Note", systemImage: model.auditionNoteOn ? "stop.fill" : "play.fill")
+            }
+            .help("Holds middle C on the synth until you press again")
+        }
+        .font(.callout)
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.green.opacity(0.12)))
     }
 
     // MARK: Header

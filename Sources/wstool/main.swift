@@ -66,6 +66,338 @@ func demoSequences() -> WSWaveSequenceBank {
     return bank
 }
 
+/// A stand-in for the synth's wave sequence memory that understands the
+/// parameter changes the editor sends and limits crossfades the way the A/D
+/// was seen to. Like the A/D it ignores the insert and delete commands.
+struct FakeSequenceMemory {
+    var steps: [WSWaveStep]
+    var loopStart = 0, loopEnd = 0, repeats = 0, direction = 0, startStep = 0, modSource = 0, modAmount = 0
+    var current = 0
+
+    init(_ sequence: WSWaveSequence) {
+        steps = sequence.steps
+        loopStart = sequence.loopStart
+        loopEnd = sequence.loopEnd
+        repeats = sequence.loopRepeats
+        direction = sequence.backAndForth ? 1 : 0
+        startStep = sequence.startStep
+        modSource = sequence.modSource
+        modAmount = sequence.modAmount
+    }
+
+    mutating func receive(_ message: WSWaveSequenceMessage) {
+        let value = message.value
+        switch message.number {
+        case WSWaveSequenceEdit.sequenceBank, WSWaveSequenceEdit.sequenceNumber: break
+        case WSWaveSequenceEdit.step: current = max(0, min(steps.count - 1, value - 1))
+        case WSWaveSequenceEdit.waveNumber: steps[current].wave = value
+        case WSWaveSequenceEdit.coarse: steps[current].coarse = value
+        case WSWaveSequenceEdit.fine: steps[current].fine = value
+        case WSWaveSequenceEdit.level: steps[current].level = value
+        case WSWaveSequenceEdit.duration:
+            steps[current].duration = value
+            // The crossfade into the step gives way last.
+            if current > 0 { steps[current - 1].crossfade = min(steps[current - 1].crossfade, 2 * value) }
+            steps[current].crossfade = max(0, min(steps[current].crossfade, 2 * value - (current > 0 ? steps[current - 1].crossfade : 0)))
+        case WSWaveSequenceEdit.crossfade:
+            var limit = 2 * steps[current].duration - (current > 0 ? steps[current - 1].crossfade : 0)
+            if current + 1 < steps.count { limit = min(limit, 2 * steps[current + 1].duration - steps[current + 1].crossfade) }
+            if current == loopEnd, loopStart != loopEnd { limit = min(limit, 2 * steps[loopStart].duration - steps[loopStart].crossfade) }
+            steps[current].crossfade = max(0, min(value, limit))
+        // Neither end of the loop may cross the other.
+        case WSWaveSequenceEdit.loopStart: loopStart = max(0, min(loopEnd, value - 1))
+        case WSWaveSequenceEdit.loopEnd: loopEnd = max(loopStart, min(steps.count - 1, value - 1))
+        case WSWaveSequenceEdit.repeats: repeats = value
+        case WSWaveSequenceEdit.loopDirection: direction = value
+        case WSWaveSequenceEdit.startStep: startStep = max(0, min(steps.count - 1, value - 1))
+        case WSWaveSequenceEdit.modSource: modSource = value
+        case WSWaveSequenceEdit.modAmount: modAmount = value
+        default: break
+        }
+    }
+
+    var sequence: WSWaveSequence {
+        var result = WSWaveSequence(steps: steps)
+        result.loopStart = loopStart
+        result.loopEnd = loopEnd
+        result.loopRepeats = repeats
+        result.backAndForth = direction == 1
+        result.startStep = startStep
+        result.modSource = modSource
+        result.modAmount = modAmount
+        return result
+    }
+}
+
+/// Sends everything needed to turn `mirror` into `target` to a fake synth and
+/// returns the number of messages, or nil if it does not get there.
+func converge(_ memory: inout FakeSequenceMemory, from mirror: WSWaveSequenceMirror, to target: WSWaveSequence) -> Int? {
+    var mirror = mirror
+    var count = 0
+    for _ in 0 ..< 2000 {
+        guard let batch = WSWaveSequenceEdit.nextBatch(bank: 0, number: 0, mirror: mirror, target: target) else {
+            if memory.sequence != target { print("   synth:  \(describe(memory.sequence))\n   editor: \(describe(target))") }
+            return memory.sequence == target ? count : nil
+        }
+        for message in batch.messages { memory.receive(message) }
+        count += batch.messages.count
+        mirror = batch.result
+    }
+    return nil
+}
+
+/// One edit to a wave sequence, written as text: level:STEP:VALUE,
+/// duration:STEP:VALUE, crossfade:STEP:VALUE, coarse:STEP:VALUE, fine:STEP:VALUE,
+/// wave:STEP:NUMBER, insert:STEP:WAVE (the new step becomes STEP),
+/// delete:STEP, move:FROM:TO, loop:START:END, repeats:N, direction:0|1,
+/// start:STEP, source:N, amount:N. Steps count from 1.
+func applyEdit(_ text: String, to sequence: inout WSWaveSequence) -> Bool {
+    let parts = text.split(separator: ":").map(String.init)
+    let numbers = parts.dropFirst().compactMap { Int($0) }
+    guard let name = parts.first, numbers.count == parts.count - 1 else { return false }
+    func step(_ number: Int) -> Int? { sequence.steps.indices.contains(number - 1) ? number - 1 : nil }
+    let before = sequence
+    switch (name, numbers.count) {
+    case ("level", 2): guard let i = step(numbers[0]) else { return false }; sequence.steps[i].level = numbers[1]
+    case ("duration", 2): guard let i = step(numbers[0]) else { return false }; sequence.steps[i].duration = numbers[1]
+    case ("crossfade", 2): guard let i = step(numbers[0]) else { return false }; sequence.steps[i].crossfade = numbers[1]
+    case ("coarse", 2): guard let i = step(numbers[0]) else { return false }; sequence.steps[i].coarse = numbers[1]
+    case ("fine", 2): guard let i = step(numbers[0]) else { return false }; sequence.steps[i].fine = numbers[1]
+    case ("wave", 2): guard let i = step(numbers[0]) else { return false }; sequence.steps[i].wave = numbers[1]
+    case ("insert", 2):
+        guard (1 ... sequence.steps.count + 1).contains(numbers[0]) else { return false }
+        sequence.steps.insert(WSWaveStep(wave: numbers[1], duration: 12), at: numbers[0] - 1)
+        sequence.loopEnd = min(sequence.loopEnd + 1, sequence.steps.count - 1)
+    case ("delete", 1):
+        guard let i = step(numbers[0]), sequence.steps.count > 1 else { return false }
+        sequence.steps.remove(at: i)
+    case ("move", 2):
+        guard let from = step(numbers[0]), let to = step(numbers[1]) else { return false }
+        sequence.steps.insert(sequence.steps.remove(at: from), at: to)
+    case ("loop", 2): sequence.loopStart = numbers[0] - 1; sequence.loopEnd = numbers[1] - 1
+    case ("repeats", 1): sequence.loopRepeats = numbers[0]
+    case ("direction", 1): sequence.backAndForth = numbers[0] == 1
+    case ("start", 1): sequence.startStep = numbers[0] - 1
+    case ("source", 1): sequence.modSource = numbers[0]
+    case ("amount", 1): sequence.modAmount = numbers[0]
+    default: return false
+    }
+    sequence.clampMarkers()
+    sequence.fitCrossfades(editedFrom: before)
+    return true
+}
+
+func describe(_ sequence: WSWaveSequence) -> String {
+    let steps = sequence.steps.enumerated().map { index, step in
+        "\(index + 1):\(WSWaveNames.name(step.wave) ?? "wave \(step.wave)") d\(step.duration) x\(step.crossfade) l\(step.level)"
+            + (step.coarse == 0 ? "" : " c\(step.coarse)") + (step.fine == 0 ? "" : " f\(step.fine)")
+    }
+    return steps.joined(separator: " | ")
+        + "  [loop \(sequence.loopStart + 1)–\(sequence.loopEnd + 1) ×\(sequence.loopRepeats)\(sequence.backAndForth ? " b/f" : "") start \(sequence.startStep + 1) mod \(sequence.modSource):\(sequence.modAmount)]"
+}
+
+/// Compares the wave sequences of two files by what they play, not by how
+/// their steps are laid out in the pool.
+func compareWaveSequences(_ first: String, _ second: String) {
+    func load(_ path: String) -> WSLibrary {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { print("Cannot read \(path)"); exit(1) }
+        var library = WSLibrary()
+        _ = library.importSyx(data)
+        return library
+    }
+    let a = load(first), b = load(second)
+    var compared = 0, different = 0
+    for bank in a.banks.keys.sorted() {
+        guard let left = a.banks[bank]?.waveSequences, let right = b.banks[bank]?.waveSequences else { continue }
+        compared += 1
+        for index in 0 ..< WSWaveSequenceBank.sequenceCount {
+            let one = left.sequence(index), two = right.sequence(index)
+            // The second file may be a readback that carries spare steps.
+            let same = WSWaveSequenceEdit.plays(two, as: one)
+            if same, one.steps.count != two.steps.count {
+                print("\(WSBanks.name(wire: bank)) \(String(format: "%02d", index)) “\(left.names[index])” plays the same; the second file has \(two.steps.count - one.steps.count) spare steps after it")
+            }
+            if !same || left.names[index] != right.names[index] {
+                different += 1
+                print("\(WSBanks.name(wire: bank)) \(String(format: "%02d", index)) “\(left.names[index])”\(left.names[index] != right.names[index] ? " / “\(right.names[index])”" : "") differs:")
+                if !same {
+                    print("   \(first): \(describe(one))")
+                    print("   \(second): \(describe(two))")
+                }
+            }
+        }
+        print("\(WSBanks.name(wire: bank)): steps free \(left.freeStepCount) / \(right.freeStepCount)")
+    }
+    if compared == 0 { print("The files have no wave sequence bank in common."); exit(1) }
+    print(different == 0 ? "All wave sequences play the same." : "\(different) wave sequence(s) differ.")
+}
+
+/// Tests of live wave sequence work against the synth.
+///   audition  sets up a one-part performance and patch that play the
+///             sequence and plays a few notes. Only edit buffers change.
+///   edit      applies EDITS (see applyEdit) to the sequence with parameter
+///             changes, or by sending the bank when the number of steps
+///             changes. This changes the sequence stored on the synth. The
+///             file must hold what the synth holds. With --expect OUT the
+///             bank as it should then read back is written to OUT.
+///   session   applies the EDITS one at a time the way the app's Live does,
+///             with spare steps. Changes the stored sequence on the synth.
+///   restore   sends the file's wave sequences for the bank to the synth.
+@MainActor
+func waveLiveTest(stage: String, file: String, bank: UInt8, slot: Int, edits: [String], expect: String?, port: String?, channel: String?) async {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)) else { print("Cannot read \(file)"); exit(1) }
+    var library = WSLibrary()
+    _ = library.importSyx(data)
+    guard var sequences = library.banks[bank]?.waveSequences, (0 ..< WSWaveSequenceBank.sequenceCount).contains(slot) else {
+        print("That file has no wave sequence \(slot) for bank \(bank)."); exit(1)
+    }
+    let device = connect(port: port)
+    await resolveChannel(device, channel: channel)
+    device.onUnsolicited = { message in
+        print("   <- \(WSFunction.name(message.function)) (\(message.bytes.count) bytes)")
+    }
+    func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+    let label = "\(WSBanks.name(wire: bank)) \(String(format: "%02d", slot)) “\(sequences.names[slot])”"
+
+    switch stage {
+    case "audition":
+        let allPatches = library.banks.keys.sorted().flatMap { library.banks[$0]?.patches ?? [] }
+        let allPerformances = library.banks.keys.sorted().flatMap { library.banks[$0]?.performances ?? [] }
+        guard let template = allPatches.first, let patch = WSPatch.audition(template: template, sequenceBank: bank, sequence: slot),
+              let performance = allPerformances.first?.audition() else {
+            print("The file needs at least one patch and one performance to build the audition on."); return
+        }
+        do {
+            let first = try await device.send(.singlePerformance(bank: 0, number: 0, performance: performance))
+            print("audition performance: \(first == .acknowledged ? "the synth answered data load completed" : "no reply")")
+            await pause(0.3)
+            for (number, value) in [(56, 0), (57, 0), (58, 0)] {
+                try device.midi.send(WSParameterChange.message(number: number, value: value, channel: device.channel))
+                await pause(0.08)
+            }
+            await pause(0.3)
+            let second = try await device.send(.singlePatch(bank: 0, number: 0, patch: patch))
+            print("audition patch for \(label): \(second == .acknowledged ? "the synth answered data load completed" : "no reply")")
+        } catch { print("failed: \(error.localizedDescription)"); return }
+        await pause(0.5)
+        for note in [48, 55, 60] as [UInt8] {
+            print("note \(note)")
+            try? device.midi.sendPacket([0x90 | device.channel, note, 100])
+            await pause(2.5)
+            try? device.midi.sendPacket([0x80 | device.channel, note, 0])
+            await pause(0.4)
+        }
+    case "edit":
+        let before = sequences.sequence(slot)
+        var target = before
+        for edit in edits {
+            guard applyEdit(edit, to: &target) else { print("Cannot apply “\(edit)”."); return }
+        }
+        print("\(label)\n  from: \(describe(before))\n  to:   \(describe(target))")
+        var mirror = WSWaveSequenceMirror(before)
+        var sent = 0
+        let started = Date()
+        if WSWaveSequenceEdit.needsBankSend(mirror, target) {
+            // The A/D cannot insert or delete a step by message.
+            do {
+                try sequences.setSequence(slot, target)
+                let outcome = try await device.send(.waveSequenceBank(bank: bank, sequences: sequences))
+                print(String(format: "  the number of steps changed: sent the whole bank, %@, %.1f s",
+                             outcome == .acknowledged ? "the synth answered data load completed" : "no reply", Date().timeIntervalSince(started)))
+            } catch { print("failed: \(error.localizedDescription)"); return }
+            mirror = WSWaveSequenceMirror(target)
+        }
+        while let batch = WSWaveSequenceEdit.nextBatch(bank: bank, number: slot, mirror: mirror, target: target) {
+            print("  \(batch.summary): " + batch.messages.map { "\($0.number)=\($0.value)" }.joined(separator: " "))
+            for message in batch.messages {
+                do { try device.midi.send(message.bytes(channel: device.channel)) } catch { print("failed: \(error.localizedDescription)"); return }
+                await pause(message.pause)
+            }
+            sent += batch.messages.count
+            mirror = batch.result
+        }
+        print(String(format: "sent %d messages in %.1f s", sent, Date().timeIntervalSince(started)))
+        if let expect {
+            do {
+                try sequences.setSequence(slot, target)
+                var expected = WSLibrary()
+                expected.apply(.waveSequenceBank(bank: bank, sequences: sequences))
+                try expected.syx().write(to: URL(fileURLWithPath: expect))
+                print("wrote the expected bank to \(expect)")
+            } catch { print("could not write \(expect): \(error.localizedDescription)") }
+        }
+        await pause(0.5)
+    case "session":
+        // The edits one at a time, as the app's Live does it: by message
+        // where the synth has the steps for it, otherwise by sending the
+        // bank, with spare steps where they would never be played.
+        let library = sequences
+        var current = library.sequence(slot)
+        var mirror = WSWaveSequenceMirror(current)
+        print("\(label)\n  from: \(describe(current))")
+        for edit in edits {
+            guard applyEdit(edit, to: &current) else { print("Cannot apply “\(edit)”."); return }
+            let started = Date()
+            var how = ""
+            let seconds = WSWaveSequenceEdit.messageTime(bank: bank, number: slot, mirror: mirror, target: current)
+            if seconds == nil || seconds! > 7 {
+                var outgoing = library
+                var held = current
+                if WSWaveSequenceEdit.allowsSpareSteps(current) {
+                    var spare = WSWaveSequenceEdit.spareSteps
+                    while spare > 0 {
+                        var attempt = library
+                        let padded = WSWaveSequenceEdit.withSpareSteps(current, count: spare)
+                        if (try? attempt.setSequence(slot, padded)) != nil { outgoing = attempt; held = padded; break }
+                        spare -= 1
+                    }
+                }
+                if held.steps.count == current.steps.count {
+                    do { try outgoing.setSequence(slot, current) } catch { print("failed: \(error.localizedDescription)"); return }
+                }
+                do {
+                    let outcome = try await device.send(.waveSequenceBank(bank: bank, sequences: outgoing))
+                    how = "bank with \(held.steps.count - current.steps.count) spare steps, \(outcome == .acknowledged ? "confirmed" : "NO REPLY")"
+                } catch { print("failed: \(error.localizedDescription)"); return }
+                mirror = WSWaveSequenceMirror(held)
+            }
+            guard let wanted = WSWaveSequenceEdit.synthTarget(for: current, mirror: mirror) else { print("no way to reach the target"); return }
+            var sent = 0
+            while let batch = WSWaveSequenceEdit.nextBatch(bank: bank, number: slot, mirror: mirror, target: wanted, naming: sent == 0) {
+                for message in batch.messages {
+                    do { try device.midi.send(message.bytes(channel: device.channel)) } catch { print("failed: \(error.localizedDescription)"); return }
+                    await pause(message.pause)
+                }
+                sent += batch.messages.count
+                mirror = batch.result
+            }
+            if sent > 0 { how += (how.isEmpty ? "" : ", then ") + "\(sent) messages" }
+            print(String(format: "  %@: %@, %.1f s", edit, how, Date().timeIntervalSince(started)))
+        }
+        print("  to:   \(describe(current))\n  the synth holds \(mirror.steps.count) steps for it")
+        if let expect {
+            do {
+                var final = library
+                try final.setSequence(slot, current)
+                var expected = WSLibrary()
+                expected.apply(.waveSequenceBank(bank: bank, sequences: final))
+                try expected.syx().write(to: URL(fileURLWithPath: expect))
+                print("wrote the bank as the library would have it to \(expect)")
+            } catch { print("could not write \(expect): \(error.localizedDescription)") }
+        }
+        await pause(0.5)
+    case "restore":
+        // Sends the file's wave sequences for the bank as they are.
+        do {
+            let outcome = try await device.send(.waveSequenceBank(bank: bank, sequences: sequences))
+            print("sent the \(WSBanks.name(wire: bank)) wave sequences from \(file): \(outcome == .acknowledged ? "the synth answered data load completed" : "no reply")")
+        } catch { print("failed: \(error.localizedDescription)") }
+        await pause(0.5)
+    default:
+        print("Unknown stage \(stage).")
+    }
+}
+
 /// Lists, for every wave sequence of one bank, the performances that play it
 /// through one of their patches.
 func waveUsers(bankName: String, paths: [String]) {
@@ -133,6 +465,19 @@ func checkWaveSequences(_ paths: [String]) {
             }
             let editOK = (0 ..< WSWaveSequenceBank.sequenceCount).allSatisfy { edited.sequence($0) == copy.sequence($0) }
                 && edited.freeStepCount == copy.freeStepCount
+            // On the synth the crossfade into a step and the one out of it
+            // together never take more than twice the step's length.
+            var long = [String]()
+            for index in 0 ..< WSWaveSequenceBank.sequenceCount {
+                let sequence = original.sequence(index)
+                for (at, step) in sequence.steps.enumerated() {
+                    let into = at > 0 ? sequence.steps[at - 1].crossfade : 0
+                    if into + step.crossfade > 2 * step.duration {
+                        long.append("\(index) “\(original.names[index])” step \(at + 1)/\(sequence.steps.count): in x\(into) out x\(step.crossfade) d\(step.duration)")
+                    }
+                }
+            }
+            print("\(WSBanks.name(wire: bank)): \(long.count) step(s) whose crossfades do not fit" + (long.isEmpty ? "" : ": " + long.prefix(12).joined(separator: "; ")))
             print("\(WSBanks.name(wire: bank)): \(steps) steps in use, \(original.freeStepCount) free. "
                 + (changedSequences.isEmpty ? "Every sequence rewrites byte for byte." : "Rewriting changed: \(changedSequences.joined(separator: "; "))")
                 + (editOK ? " Insert and remove leaves the sequences as they were." : " INSERT/REMOVE CHANGED SOMETHING."))
@@ -291,6 +636,103 @@ func patchParameterChecks() {
         check((try? bank.setSequence(0, sequence)) == nil, "a wave sequence that does not fit the shared pool is refused")
         bank.setName(3, "LongNameHere")
         check(bank.names[3] == "LongNam", "wave sequence names are cut to seven characters")
+    }
+    do {
+        // Live wave sequence edits: whatever the edit, and whichever way the
+        // synth inserts a step, the messages must leave it with the target.
+        let base = demoSequences().sequence(7)
+        var edits = [(String, [String])]()
+        edits.append(("one value", ["level:2:40"]))
+        edits.append(("several values", ["duration:1:30", "wave:3:115", "coarse:3:-12", "crossfade:5:9"]))
+        edits.append(("move forward", ["move:2:6"]))
+        edits.append(("move backward", ["move:7:1"]))
+        edits.append(("loop and start", ["loop:3:5", "repeats:4", "direction:1", "start:4", "source:9", "amount:-30"]))
+        edits.append(("long crossfades", ["crossfade:1:400", "crossfade:2:400", "crossfade:3:400", "crossfade:4:7"]))
+        edits.append(("shorter steps under crossfades", ["crossfade:2:30", "crossfade:3:30", "duration:3:4", "duration:2:40", "crossfade:1:60"]))
+        edits.append(("loop end crossfade", ["loop:2:\(base.steps.count)", "crossfade:\(base.steps.count):300", "duration:2:5"]))
+        edits.append(("a bit of everything", ["move:1:5", "level:4:10", "loop:2:6", "crossfade:6:90", "duration:6:3", "move:6:2", "crossfade:1:12"]))
+        var failures = [String]()
+        var valueCost = 0
+        for (name, script) in edits {
+            var target = base
+            for edit in script where !applyEdit(edit, to: &target) { failures.append("\(name): bad script") }
+            // From the start, and step by step as a user would get there.
+            var memory = FakeSequenceMemory(base)
+            if let count = converge(&memory, from: WSWaveSequenceMirror(base), to: target) {
+                if name == "one value" { valueCost = count }
+            } else { failures.append(name) }
+            var stepwise = FakeSequenceMemory(base), current = base
+            for edit in script {
+                var next = current
+                _ = applyEdit(edit, to: &next)
+                if converge(&stepwise, from: WSWaveSequenceMirror(current), to: next) == nil { failures.append("\(name), at \(edit)"); break }
+                current = next
+            }
+        }
+        check(failures.isEmpty, "live wave sequence edits reach the target" + (failures.isEmpty ? "" : ": " + failures.joined(separator: "; ")))
+        check(valueCost == 4, "a single value costs four messages (bank, sequence, step, value)")
+        var two = base
+        _ = applyEdit("level:2:40", to: &two)
+        _ = applyEdit("level:3:41", to: &two)
+        var following = WSWaveSequenceMirror(base)
+        let first = WSWaveSequenceEdit.nextBatch(bank: 0, number: 0, mirror: following, target: two)
+        following = first?.result ?? following
+        let second = WSWaveSequenceEdit.nextBatch(bank: 0, number: 0, mirror: following, target: two, naming: false)
+        check(first?.messages.count == 4 && second?.messages.count == 2, "a group that follows at once does not name the sequence again")
+        check(WSWaveSequenceEdit.nextBatch(bank: 0, number: 0, mirror: WSWaveSequenceMirror(base), target: base) == nil, "nothing is sent when the synth is in step")
+        var longer = base
+        _ = applyEdit("insert:3:200", to: &longer)
+        check(WSWaveSequenceEdit.needsBankSend(WSWaveSequenceMirror(base), longer)
+              && WSWaveSequenceEdit.nextBatch(bank: 0, number: 0, mirror: WSWaveSequenceMirror(base), target: longer) == nil,
+              "a different number of steps asks for the bank to be sent")
+        do {
+            // Spare steps: a session of adding, removing and moving steps on
+            // a sequence the synth holds with four spare steps after it.
+            var memory = FakeSequenceMemory(WSWaveSequenceEdit.withSpareSteps(base, count: 4))
+            var mirror = WSWaveSequenceMirror(memory.sequence)
+            var current = base
+            var problems = [String]()
+            let session = ["insert:\(base.steps.count + 1):200", "crossfade:\(base.steps.count + 1):40", "insert:3:150", "delete:1",
+                           "move:2:5", "insert:1:77", "delete:\(base.steps.count + 1)", "delete:2", "delete:2", "duration:1:9",
+                           "insert:2:300", "insert:2:301", "insert:2:302", "loop:2:5"]
+            for edit in session {
+                guard applyEdit(edit, to: &current) else { problems.append("bad edit \(edit)"); break }
+                guard let wanted = WSWaveSequenceEdit.synthTarget(for: current, mirror: mirror) else { problems.append("no way to \(edit)"); break }
+                while let batch = WSWaveSequenceEdit.nextBatch(bank: 0, number: 0, mirror: mirror, target: wanted) {
+                    for message in batch.messages { memory.receive(message) }
+                    mirror = batch.result
+                }
+                if !WSWaveSequenceEdit.plays(memory.sequence, as: current) || !WSWaveSequenceEdit.settled(mirror, current) {
+                    problems.append("after \(edit)")
+                    print("   synth:  \(describe(memory.sequence))\n   editor: \(describe(current))")
+                    break
+                }
+            }
+            check(problems.isEmpty, "steps come and go through spare steps without sending the bank" + (problems.isEmpty ? "" : ": " + problems.joined(separator: "; ")))
+            var full = current
+            for _ in 0 ..< 6 { full.steps.append(WSWaveStep()) }
+            full.loopEnd = full.steps.count - 1
+            check(WSWaveSequenceEdit.synthTarget(for: full, mirror: mirror) == nil, "more steps than the synth has spare asks for the bank")
+            var once = current
+            once.loopRepeats = 3
+            check(WSWaveSequenceEdit.synthTarget(for: once, mirror: mirror) == nil && !WSWaveSequenceEdit.plays(memory.sequence, as: once),
+                  "a sequence that does not loop forever may not keep spare steps")
+            check(WSWaveSequenceEdit.plays(base, as: base) && !WSWaveSequenceEdit.plays(WSWaveSequenceEdit.withSpareSteps(base, count: 2), as: current),
+                  "a sequence with spare steps is only taken for the one it plays")
+        }
+        var squeezed = WSWaveSequence(steps: [WSWaveStep(crossfade: 16, duration: 8), WSWaveStep(crossfade: 16, duration: 16), WSWaveStep(duration: 8)])
+        let wide = squeezed
+        squeezed.steps[1].duration = 4
+        squeezed.fitCrossfades(editedFrom: wide)
+        check(squeezed.steps.map(\.crossfade) == [8, 0, 0], "shortening a step cuts the crossfade into it, then the one out of it, as the synth does")
+
+        let template = demoPatch(3)
+        let patch = WSPatch.audition(template: template, sequenceBank: 4, sequence: 12)
+        check(patch?.waves.count == 1 && patch?.waves.first?.number == 12 && patch?.waves.first.flatMap { WSBanks.wire(forInterior: $0.interiorBank) } == 4,
+              "the audition patch plays the wave sequence on a single oscillator")
+        let performance = demoPerformance(5).audition()
+        check(performance.usedParts.count == 1 && performance.partLevel(0) == 99 && performance.partKeyZone(0) == (0, 127),
+              "the audition performance has one full-range part")
     }
     check(WSPerformanceSelect.channelMessages(bank: 1, number: 3, channel: 0) == [[0xB0, 0, 0], [0xB0, 32, 0], [0xC0, 53]]
         && WSPerformanceSelect.channelMessages(bank: 4, number: 7, channel: 2) == [[0xB2, 0, 0], [0xB2, 32, 2], [0xC2, 7]]
@@ -1167,6 +1609,12 @@ let portOption = option("--port", in: &allArguments)
 let inOption = option("--in", in: &allArguments)
 let outOption = option("--out", in: &allArguments)
 let channelOption = option("--channel", in: &allArguments)
+let expectOption = option("--expect", in: &allArguments)
+if let pace = option("--pace", in: &allArguments).flatMap(Double.init) {
+    // Scales the pauses between live wave sequence messages, for finding out how fast the synth takes them.
+    WSWaveSequenceEdit.valuePause *= pace
+    WSWaveSequenceEdit.selectPause *= pace
+}
 let arguments = allArguments[...]
 switch arguments.first {
 case "survey" where arguments.count >= 2:
@@ -1222,6 +1670,13 @@ case "info" where arguments.count == 2:
     info(arguments.last!)
 case "ports":
     ports()
+case "comparewaveseqs" where arguments.count == 3:
+    compareWaveSequences(arguments[1], arguments[2])
+case "wavelive" where arguments.count >= 5:
+    // wstool wavelive audition|edit|session|restore FILE.syx BANK SLOT [EDIT...] [--expect OUT.syx]
+    guard let bank = bankNames[arguments[3]], let slot = Int(arguments[4]) else { print("Unknown bank or slot."); exit(1) }
+    let stage = arguments[1], file = arguments[2], edits = Array(arguments.dropFirst(5)), expect = expectOption
+    runLive { await waveLiveTest(stage: stage, file: file, bank: bank, slot: slot, edits: edits, expect: expect, port: portOption, channel: channelOption) }
 case "waveusers" where arguments.count >= 3:
     waveUsers(bankName: arguments[1], paths: Array(arguments.dropFirst(2)))
 case "checkwaveseqs" where arguments.count >= 2:
@@ -1243,6 +1698,8 @@ default:
            wstool checkpatches FILE.syx...
            wstool checkwaveseqs FILE.syx...
            wstool waveusers BANK FILE.syx...
+           wstool comparewaveseqs A.syx B.syx
+           wstool wavelive audition|edit|session|restore FILE.syx BANK SLOT [EDIT...] [--expect OUT.syx]
            wstool identify [--port NAME]
            wstool linktest [--port NAME] [--channel N]
            wstool cabletest --in NAME --out NAME

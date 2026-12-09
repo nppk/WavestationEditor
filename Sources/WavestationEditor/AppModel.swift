@@ -26,7 +26,11 @@ final class AppModel: ObservableObject {
     let banks = WSBanks.ad
 
     @Published var library = WSLibrary() {
-        didSet { if library != oldValue { scheduleSave() } }
+        didSet {
+            guard library != oldValue else { return }
+            scheduleSave()
+            waveSequencesChanged(from: oldValue)
+        }
     }
 
     @Published var selection: SlotList? {
@@ -238,7 +242,7 @@ final class AppModel: ObservableObject {
         switch list.kind {
         case .performance: selectPerformance(bank: list.bank, slot: slot)
         case .patch: auditionPatch(PatchSlot(bank: list.bank, slot: slot))
-        case .waveSequence: break
+        case .waveSequence: auditionWaveSequence(bank: list.bank, slot: slot)
         }
     }
 
@@ -301,6 +305,8 @@ final class AppModel: ObservableObject {
             }
             busy = false
             receivedBytes = 0
+            // A wave sequence selected while this ran is set up now.
+            if wantedWaveAudition != nil, !waveSyncRunning { startWaveAudition() }
         }
     }
 
@@ -343,6 +349,13 @@ final class AppModel: ObservableObject {
 
     func send(_ list: SlotList) {
         guard let dump = library.dump(list.kind, bank: list.bank) else { return }
+        if list.kind == .waveSequence, !busy {
+            // The synth gets the bank as the library has it; what Live knew
+            // about the bank (spare steps, unsent changes) no longer holds.
+            waveBanksInStep.remove(list.bank)
+            waveSpares = waveSpares.filter { $0.key.bank != list.bank }
+            if waveLive?.bank == list.bank { waveLive = nil }
+        }
         run("Sending \(describe(list))") { [self] in
             switch try await device.send(dump) {
             case .acknowledged:
@@ -486,8 +499,11 @@ final class AppModel: ObservableObject {
                           _ change: (inout WSWaveSequence) -> Void) {
         guard let old = library.banks[bank]?.waveSequences else { return }
         var sequence = old.sequence(slot)
+        let before = sequence
         change(&sequence)
         sequence.clampMarkers()
+        // The synth cuts crossfades that do not fit their steps; so does the editor.
+        sequence.fitCrossfades(editedFrom: before)
         var updated = old
         do {
             try updated.setSequence(slot, sequence)
@@ -507,6 +523,7 @@ final class AppModel: ObservableObject {
     func finishWaveSequenceEdit(_ actionName: String) {
         guard let base = waveSequenceUndoBase else { return }
         waveSequenceUndoBase = nil
+        requestWaveSync()
         guard let current = library.banks[base.bank]?.waveSequences, current != base.data else { return }
         registerWaveSequenceUndo(bank: base.bank, restoring: base.data, actionName: actionName)
     }
@@ -726,7 +743,26 @@ final class AppModel: ObservableObject {
     /// Off at launch: nothing is sent unless the user asks for it.
     @Published var liveEdit = false {
         didSet {
-            if !liveEdit { livePending.removeAll(); liveOrder.removeAll(); liveTarget = nil; synthPerformance = nil }
+            if !liveEdit {
+                livePending.removeAll(); liveOrder.removeAll(); liveTarget = nil; synthPerformance = nil
+                stopAuditionNote()
+                if waveWriteConsent != .granted { waveWriteConsent = .notAsked }
+                waveAskAfterSetup = false
+                wantedWaveAudition = nil
+                waveAudition = nil
+                waveAuditionPerformanceReady = false
+                // A change that is half sent is finished first, up to what the
+                // editor shows at this moment and no further.
+                if waveSyncRunning, let live = waveLive {
+                    waveEndTarget = waveSequence(bank: live.bank, slot: live.slot)
+                    waveEndWhenInStep = true
+                } else {
+                    endWaveLive()
+                }
+            } else {
+                waveEndWhenInStep = false
+                waveEndTarget = nil
+            }
         }
     }
 
@@ -757,6 +793,7 @@ final class AppModel: ObservableObject {
             try await Task.sleep(nanoseconds: 300_000_000)
             let outcome = try await device.send(dump)
             liveTarget = target
+            waveAudition = nil
             return outcome == .acknowledged
                 ? "Live: part 1 on the Wavestation now plays “\(patch.name)” and follows your edits."
                 : "Live: “\(patch.name)” was sent but the Wavestation did not confirm it."
@@ -782,6 +819,8 @@ final class AppModel: ObservableObject {
                 // A new performance drops the synth's edit buffers, so a patch
                 // opened afterwards has to be set up on part 1 again.
                 liveTarget = nil
+                waveAudition = nil
+                waveAuditionPerformanceReady = false
                 do {
                     for message in WSPerformanceSelect.channelMessages(bank: target.bank, number: target.slot, channel: channel) {
                         try midi.sendPacket(message)
@@ -804,6 +843,452 @@ final class AppModel: ObservableObject {
 
     private var wantedPerformance: PatchSlot?
     private var selectingPerformance = false
+
+    // MARK: Live wave sequences
+
+    /// The Wavestation has no edit buffer for wave sequences: a change sent to
+    /// it is stored in RAM at once. So the first change of a session is only
+    /// sent after the user has agreed to that.
+    enum WaveWriteConsent { case notAsked, asking, granted, declined }
+    @Published var waveWriteConsent = WaveWriteConsent.notAsked
+
+    /// The wave sequence whose edits are being written to the synth, and what
+    /// the synth holds for it.
+    private struct WaveLive {
+        let bank: UInt8
+        let slot: Int
+        var mirror: WSWaveSequenceMirror
+        /// The synth held a different version of the sequence when it was
+        /// opened; writing replaces it, which is asked about first.
+        var replacesSynthVersion = false
+    }
+    private var waveLive: WaveLive? { didSet { waveLiveSlot = waveLive.map { PatchSlot(bank: $0.bank, slot: $0.slot) } } }
+    /// Published copy of which sequence that is, for the editor to show.
+    @Published private(set) var waveLiveSlot: PatchSlot?
+    /// Banks whose wave sequences were compared with the synth and found
+    /// equal, and have only changed through the live sequence since.
+    private var waveBanksInStep: Set<UInt8> = []
+    /// Sequences of those banks that the synth holds with spare steps after
+    /// their last step (see `WSWaveSequenceEdit`), other than the live one.
+    private var waveSpares: [PatchSlot: WSWaveSequenceMirror] = [:]
+    /// The wave sequence the audition patch on the synth plays.
+    @Published private(set) var waveAudition: PatchSlot?
+    private var waveAuditionPerformanceReady = false
+    private var wantedWaveAudition: PatchSlot?
+    /// The sequence being set up, while the setup runs.
+    private var waveSetup: PatchSlot?
+    private var waveSyncRunning = false
+    private var waveEndWhenInStep = false
+    private var waveEndTarget: WSWaveSequence?
+    /// The sequence the last group of messages went to, and when.
+    private var lastWaveGroup: (slot: PatchSlot, at: Date)?
+    /// Set when the user asked for writing to be switched on: the question
+    /// is then put as soon as the sequence is set up, not at the first edit.
+    private var waveAskAfterSetup = false
+    @Published private(set) var auditionNoteOn = false
+
+    private func endWaveLive() {
+        // Banks whose sequences still carry spare steps on the synth are
+        // sent once more as the library has them.
+        var tidy = Set(waveSpares.keys.map(\.bank).filter { waveBanksInStep.contains($0) })
+        if let live = waveLive, let shown = waveSequence(bank: live.bank, slot: live.slot),
+           WSWaveSequenceEdit.settled(live.mirror, shown), live.mirror.steps.count != shown.steps.count {
+            tidy.insert(live.bank)
+        }
+        waveLive = nil
+        waveBanksInStep.removeAll()
+        waveSpares.removeAll()
+        waveEndWhenInStep = false
+        waveEndTarget = nil
+        guard waveWriteConsent == .granted, !tidy.isEmpty else { return }
+        let dumps = tidy.sorted().compactMap { bank in library.dump(.waveSequence, bank: bank).map { (bank, $0) } }
+        run("Live: removing the spare steps on the synth") { [self] in
+            for (bank, dump) in dumps {
+                status = "Live: removing the spare steps from \(WSBanks.name(wire: bank)) on the synth (about six seconds)…"
+                guard try await device.send(dump) == .acknowledged else {
+                    throw WSError.device("the Wavestation did not confirm the \(WSBanks.name(wire: bank)) wave sequences. Use Synth ▸ Send This List to send them again")
+                }
+            }
+            return "Live is off. The synth holds the wave sequences as the library has them."
+        }
+    }
+
+    /// Makes the synth play one wave sequence by itself: a one-part
+    /// performance and a plain one-oscillator patch go to its edit buffers.
+    /// For a RAM bank the bank is first compared with the synth, so that later
+    /// edits can be sent as small changes.
+    func auditionWaveSequence(bank: UInt8, slot: Int) {
+        guard liveEdit, waveSequence(bank: bank, slot: slot) != nil else { return }
+        let target = PatchSlot(bank: bank, slot: slot)
+        let following = waveLiveSlot == target || !isWritable(bank) || waveWriteConsent == .declined
+        if waveAudition == target, following { return }
+        wantedWaveAudition = target
+        guard !busy, !waveSyncRunning else { return }
+        startWaveAudition()
+    }
+
+    /// The patch and performance that make the synth play one wave sequence
+    /// by itself. They are built on a patch and a performance from the
+    /// library, so that everything they do not set holds valid values.
+    private struct WaveAuditionSound {
+        let performance: WSPerformance
+        let patchBank: UInt8
+        let patch: WSPatch
+    }
+
+    private func waveAuditionSound(for target: PatchSlot) -> WaveAuditionSound? {
+        let patchBank = library.banks.keys.sorted().first { !(library.banks[$0]?.patches ?? []).isEmpty }
+        let performanceSlot = synthPerformance.flatMap { library.banks[$0.bank]?.performances?.indices.contains($0.slot) == true ? $0 : nil }
+            ?? library.banks.keys.sorted().first { !(library.banks[$0]?.performances ?? []).isEmpty }.map { PatchSlot(bank: $0, slot: 0) }
+        guard let patchBank, let template = library.banks[patchBank]?.patches?.first,
+              let patch = WSPatch.audition(template: template, sequenceBank: target.bank, sequence: target.slot),
+              let performanceSlot, let performance = library.banks[performanceSlot.bank]?.performances?[performanceSlot.slot].audition() else { return nil }
+        return WaveAuditionSound(performance: performance, patchBank: patchBank, patch: patch)
+    }
+
+    /// Sends the audition to the synth's edit buffers. Returns whether the
+    /// synth confirmed the patch.
+    private func sendWaveAudition(_ sound: WaveAuditionSound, withPerformance: Bool) async throws -> Bool {
+        let channel = UInt8(self.channel - 1)
+        lastWaveGroup = nil
+        if withPerformance {
+            // Addressed as on the hardware test, where it reached the edit
+            // buffer and left the stored performance alone.
+            _ = try await device.send(.singlePerformance(bank: 0, number: 0, performance: sound.performance))
+            try await Task.sleep(nanoseconds: 300_000_000)
+        }
+        // CURRENT_PART, PART_PATCH_BANK, PART_PATCH_NUM
+        for (number, value) in [(56, 0), (57, Int(sound.patchBank)), (58, 0)] {
+            try midi.send(WSParameterChange.message(number: number, value: value, channel: channel))
+            try await Task.sleep(nanoseconds: 80_000_000)
+        }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        return try await device.send(.singlePatch(bank: sound.patchBank, number: 0, patch: sound.patch)) == .acknowledged
+    }
+
+    private func startWaveAudition() {
+        guard liveEdit, let target = wantedWaveAudition else { return }
+        wantedWaveAudition = nil
+        let bank = target.bank, slot = target.slot
+        guard let snapshot = library.banks[bank]?.waveSequences else { return }
+        let name = snapshot.names[slot]
+        let bankName = WSBanks.name(wire: bank)
+
+        guard let sound = waveAuditionSound(for: target) else {
+            alert = AlertMessage(title: "Live needs a patch and a performance",
+                                 text: "To play a wave sequence by itself the editor builds a small patch and performance from ones in the library. Receive a patch bank and a performance bank first.")
+            return
+        }
+        // A sequence left with changes the synth did not get makes its bank
+        // differ from the synth again.
+        if let live = waveLive, let shown = waveSequence(bank: live.bank, slot: live.slot) {
+            let left = PatchSlot(bank: live.bank, slot: live.slot)
+            if !WSWaveSequenceEdit.settled(live.mirror, shown) {
+                waveBanksInStep.remove(live.bank)
+            } else if live.mirror.steps.count != shown.steps.count {
+                waveSpares[left] = live.mirror
+            } else {
+                waveSpares[left] = nil
+            }
+        }
+        let compare = isWritable(bank) && !waveBanksInStep.contains(bank) && waveWriteConsent != .declined
+        waveLive = nil
+        waveSetup = target
+
+        run("Live: setting up “\(name)”") { [self] in
+            defer { waveSetup = nil }
+            if let system = try? await device.fetchSystemSetup(), system.count > 10, system[10] == 0 {
+                liveEdit = false
+                throw WSError.device("its MIDI parameter setting is OFF. On the synth's MIDI page set “Parameters” to RECOGNIZE, then switch Live on again")
+            }
+            var differing = [String]()
+            // What the synth holds for this sequence, when it was just read.
+            var synthVersion: WSWaveSequence?
+            if compare {
+                waveSpares = waveSpares.filter { $0.key.bank != bank }
+                status = "Live: comparing \(bankName) wave sequences with the synth…"
+                let decoded = try await device.fetch(.waveSequence, bank: bank)
+                guard case .waveSequenceBank(_, let onSynth) = decoded.dump, decoded.checksumValid else {
+                    throw WSError.device("the wave sequences did not arrive intact")
+                }
+                // The open sequence may differ: the editor's version can be
+                // written over the synth's. The others have to match, since a
+                // step added or removed sends the whole bank.
+                differing = (0 ..< WSWaveSequenceBank.sequenceCount)
+                    .filter { $0 != slot && !WSWaveSequenceEdit.plays(onSynth.sequence($0), as: snapshot.sequence($0)) }
+                    .map { "\(String(format: "%02d", $0)) \(snapshot.names[$0])" }
+                synthVersion = onSynth.sequence(slot)
+                // Edits made while this ran stay unsent only if they touched another sequence.
+                let current = library.banks[bank]?.waveSequences
+                let others = (0 ..< WSWaveSequenceBank.sequenceCount).filter { $0 != slot && current?.sequence($0) != snapshot.sequence($0) }
+                if differing.isEmpty, others.isEmpty { waveBanksInStep.insert(bank) }
+                status = "Live: setting up “\(name)”"
+            }
+            let confirmedPatch = try await sendWaveAudition(sound, withPerformance: !waveAuditionPerformanceReady)
+            guard liveEdit else { return "Live is off." }
+            liveTarget = nil
+            waveAuditionPerformanceReady = true
+            waveAudition = target
+            if waveBanksInStep.contains(bank) {
+                // The synth holds the sequence as it was when the setup began;
+                // anything edited since is sent now.
+                let held = synthVersion.map(WSWaveSequenceMirror.init) ?? waveSpares[target] ?? WSWaveSequenceMirror(snapshot.sequence(slot))
+                waveSpares[target] = nil
+                let replaces = !WSWaveSequenceEdit.plays(held, as: snapshot.sequence(slot))
+                waveLive = WaveLive(bank: bank, slot: slot, mirror: held, replacesSynthVersion: replaces)
+                if waveAskAfterSetup, waveWriteConsent == .notAsked { waveWriteConsent = .asking }
+                requestWaveSync()
+            }
+            waveAskAfterSetup = false
+            if !differing.isEmpty {
+                alert = AlertMessage(
+                    title: "\(bankName) on the synth differs from the library",
+                    text: "The synth plays its own version of “\(name)”, and edits are not sent to it. Other wave sequences that differ on the synth: \(differing.prefix(8).joined(separator: ", "))\(differing.count > 8 ? " and \(differing.count - 8) more" : ""). Use Synth ▸ Send This List to make the synth match the library, or Receive This List to make the library match the synth, then select the wave sequence again.")
+                return "Live: the synth plays its own “\(name)”; \(bankName) differs from the library."
+            }
+            let confirmed = confirmedPatch ? "" : " The Wavestation did not confirm the patch."
+            if !isWritable(bank) { return "Live: play a key to hear “\(name)”. \(bankName) cannot be edited.\(confirmed)" }
+            if waveWriteConsent == .declined { return "Live: play a key to hear the synth's “\(name)”. Writing to the synth is off: edits stay in the library.\(confirmed)" }
+            if waveLive?.replacesSynthVersion == true { return "Live: the synth holds a different version of “\(name)” and plays that one until the editor's is written to it.\(confirmed)" }
+            if waveWriteConsent == .granted { return "Live: play a key to hear “\(name)”. Edits are written to \(bankName) on the synth as you make them.\(confirmed)" }
+            return "Live: play a key to hear “\(name)”. The first edit asks whether to write edits to \(bankName) on the synth.\(confirmed)"
+        }
+    }
+
+    /// Called whenever the library changes: decides whether a change to wave
+    /// sequences can be sent to the synth as live edits.
+    private func waveSequencesChanged(from old: WSLibrary) {
+        guard liveEdit || waveSyncRunning else { return }
+        for bank in waveBanksInStep.union(waveLive.map { [$0.bank] } ?? []) {
+            guard let before = old.banks[bank]?.waveSequences, let after = library.banks[bank]?.waveSequences else {
+                waveBanksInStep.remove(bank)
+                if waveLive?.bank == bank { waveLive = nil }
+                continue
+            }
+            guard before != after else { continue }
+            let changed = (0 ..< WSWaveSequenceBank.sequenceCount).filter { before.sequence($0) != after.sequence($0) }
+            let allowed = waveLive?.bank == bank ? waveLive?.slot : (waveSetup?.bank == bank ? waveSetup?.slot : nil)
+            if changed.allSatisfy({ $0 == allowed }) {
+                if !changed.isEmpty { requestWaveSync() }
+            } else {
+                // Another sequence of the bank changed (paste, undo, receive):
+                // the bank has to be compared with the synth again.
+                waveBanksInStep.remove(bank)
+                if waveLive?.bank == bank {
+                    waveLive = nil
+                    status = "Live: other \(WSBanks.name(wire: bank)) wave sequences changed. Select the wave sequence again to compare the bank with the synth."
+                }
+            }
+        }
+    }
+
+    /// Sends what is needed to bring the synth's copy of the live sequence in
+    /// line with the library, one small group of messages at a time. Edits
+    /// that arrive meanwhile are picked up as it goes.
+    private func requestWaveSync() {
+        guard waveLive != nil, !waveSyncRunning else { return }
+        waveSyncRunning = true
+        Task { @MainActor in
+            var sent = false
+            defer {
+                waveSyncRunning = false
+                if waveEndWhenInStep { endWaveLive() }
+                if wantedWaveAudition != nil, !busy { startWaveAudition() }
+            }
+            let channel = UInt8(self.channel - 1)
+            while let live = waveLive, let target = waveEndTarget ?? waveSequence(bank: live.bank, slot: live.slot) {
+                // With spare steps on the synth a step comes or goes by
+                // message. Without them, or when the messages would take
+                // longer than sending the bank, the bank goes out.
+                let wanted = WSWaveSequenceEdit.synthTarget(for: target, mirror: live.mirror)
+                let seconds = WSWaveSequenceEdit.messageTime(bank: live.bank, number: live.slot, mirror: live.mirror, target: target)
+                let wholeBank = wanted == nil || (seconds ?? 0) > 7
+                // The sequence is named again unless this group follows the
+                // last one for it at once.
+                let naming = lastWaveGroup.map { $0.slot != PatchSlot(bank: live.bank, slot: live.slot) || Date().timeIntervalSince($0.at) > 0.3 } ?? true
+                let batch = wholeBank ? nil : wanted.flatMap {
+                    WSWaveSequenceEdit.nextBatch(bank: live.bank, number: live.slot, mirror: live.mirror, target: $0, naming: naming)
+                }
+                guard wholeBank || batch != nil else { break }
+                if waveWriteConsent != .granted || live.replacesSynthVersion {
+                    // Asked once the mouse is up: a dialog in the middle of a
+                    // drag would be dismissed by the drag itself.
+                    if waveWriteConsent != .asking, waveWriteConsent != .declined, waveSequenceUndoBase == nil {
+                        waveWriteConsent = .asking
+                    }
+                    return
+                }
+                if busy {
+                    try? await Task.sleep(nanoseconds: 200_000_000)
+                    continue
+                }
+                do {
+                    if wholeBank {
+                        try await sendWaveBankLive(live.bank, slot: live.slot)
+                    } else if let batch {
+                        for message in batch.messages {
+                            try midi.send(message.bytes(channel: channel))
+                            try await Task.sleep(nanoseconds: UInt64(message.pause * 1_000_000_000))
+                        }
+                        if waveLive?.bank == live.bank, waveLive?.slot == live.slot { waveLive?.mirror = batch.result }
+                        lastWaveGroup = (PatchSlot(bank: live.bank, slot: live.slot), Date())
+                    }
+                } catch {
+                    waveBanksInStep.remove(live.bank)
+                    waveLive = nil
+                    alert = AlertMessage(title: "Live wave sequence editing stopped",
+                                         text: "\(error.localizedDescription) The synth's copy may be half changed. Use Synth ▸ Send This List to make it match the library.")
+                    return
+                }
+                sent = true
+            }
+            if sent, let live = waveLive, let name = library.banks[live.bank]?.waveSequences?.names[live.slot] {
+                status = "Live: “\(name)” in \(WSBanks.name(wire: live.bank)) on the synth matches the editor."
+            }
+        }
+    }
+
+    /// The A/D cannot add or remove a step by message, so a sequence whose
+    /// number of steps changed goes to the synth with its whole bank. The
+    /// other sequences of the bank are the same on both sides, so only this
+    /// one changes. Where steps after the sequence would never be played it
+    /// goes out with spare steps, so that the next steps can be added and
+    /// removed by message. The audition is set up again afterwards.
+    private func sendWaveBankLive(_ bank: UInt8, slot: Int) async throws {
+        guard let snapshot = library.banks[bank]?.waveSequences else { return }
+        busy = true
+        receivedBytes = 0
+        defer { busy = false; receivedBytes = 0 }
+        let bankName = WSBanks.name(wire: bank)
+        let shown = snapshot.sequence(slot)
+        var outgoing = snapshot
+        var held = shown
+        if WSWaveSequenceEdit.allowsSpareSteps(shown) {
+            var spare = min(WSWaveSequenceEdit.spareSteps, snapshot.freeStepCount)
+            while spare > 0 {
+                let padded = WSWaveSequenceEdit.withSpareSteps(shown, count: spare)
+                var attempt = snapshot
+                if (try? attempt.setSequence(slot, padded)) != nil {
+                    outgoing = attempt
+                    held = padded
+                    break
+                }
+                spare -= 1
+            }
+        }
+        let spares = held.steps.count - shown.steps.count
+        status = spares > 0
+            ? "Live: sending \(bankName) wave sequences with \(spares) spare steps (about six seconds). After this, steps are added and removed at once."
+            : "Live: the number of steps changed, sending \(bankName) wave sequences (about six seconds)…"
+        let outcome = try await device.send(.waveSequenceBank(bank: bank, sequences: outgoing))
+        guard outcome == .acknowledged else {
+            throw WSError.device("the Wavestation did not confirm the \(bankName) wave sequences. Check that memory protect is off.")
+        }
+        lastWaveGroup = nil
+        // Every other sequence of the bank went out as the library has it.
+        waveSpares = waveSpares.filter { $0.key.bank != bank }
+        if waveLive?.bank == bank, waveLive?.slot == slot {
+            waveLive?.mirror = WSWaveSequenceMirror(held)
+        }
+        let target = PatchSlot(bank: bank, slot: slot)
+        if liveEdit, waveAudition == target, let sound = waveAuditionSound(for: target) {
+            _ = try await sendWaveAudition(sound, withPerformance: true)
+        }
+    }
+
+    /// The answer to the question whether wave sequence edits may be written
+    /// to the synth's memory.
+    func answerWaveWrite(_ allow: Bool) {
+        guard waveWriteConsent == .asking else { return }
+        if allow {
+            waveWriteConsent = .granted
+            waveLive?.replacesSynthVersion = false
+            if waveLive != nil {
+                requestWaveSync()
+            } else if let list = selection, list.kind == .waveSequence, let slot = selectedSlot {
+                waveAudition = nil
+                auditionWaveSequence(bank: list.bank, slot: slot)
+            }
+        } else {
+            waveWriteConsent = .declined
+            if let live = waveLive { waveBanksInStep.remove(live.bank) }
+            waveLive = nil
+            status = "Live plays wave sequences but does not write edits to the synth. “Write Edits to Synth…” above the steps switches it on."
+        }
+    }
+
+    /// The question went away without an answer (Escape, or the system took
+    /// it down). That is not a "no": it is asked again at the next edit.
+    func waveWriteQuestionDismissed() {
+        guard waveWriteConsent == .asking else { return }
+        waveWriteConsent = .notAsked
+        status = "Live: edits are not written to the synth until you allow it. The next edit asks again."
+    }
+
+    /// The text of the question, which depends on whether the synth holds
+    /// another version of the open sequence.
+    var waveWriteQuestion: String {
+        let general = "The Wavestation has no edit buffer for wave sequences. With Live on, each change you make to the open wave sequence is stored in the synth's RAM bank straight away, replacing what was there. The first step you add or remove sends the bank's wave sequences again (about six seconds); for a sequence that loops forever it goes out with spare steps after its last one, which are never played, so that further steps come and go at once. Switching Live off removes the spare steps again. Undo and Revert in the editor change it back on the synth as well."
+        if let live = waveLive, live.replacesSynthVersion, let name = library.banks[live.bank]?.waveSequences?.names[live.slot] {
+            return "The synth holds a different version of “\(name)” than the editor. Writing replaces the synth's version with the editor's now. " + general
+        }
+        return general + " This is asked once per session."
+    }
+
+    /// Whether the editor should offer to switch writing on for this sequence.
+    func canOfferWaveWriting(bank: UInt8, slot: Int) -> Bool {
+        liveEdit && isWritable(bank) && !busy && waveWriteConsent != .asking
+            && waveLiveSlot != PatchSlot(bank: bank, slot: slot) && waveSetup == nil
+    }
+
+    /// Switches writing on for the sequence: compares its bank with the synth
+    /// and then asks.
+    func offerWaveWriting(bank: UInt8, slot: Int) {
+        guard canOfferWaveWriting(bank: bank, slot: slot) else { return }
+        waveWriteConsent = waveWriteConsent == .granted ? .granted : .notAsked
+        waveAskAfterSetup = waveWriteConsent == .notAsked
+        waveBanksInStep.remove(bank)
+        waveAudition = nil
+        auditionWaveSequence(bank: bank, slot: slot)
+    }
+
+    /// What the editor says about a wave sequence while Live is on.
+    func waveLiveNote(bank: UInt8, slot: Int) -> String? {
+        guard liveEdit else { return nil }
+        let target = PatchSlot(bank: bank, slot: slot)
+        let bankName = WSBanks.name(wire: bank)
+        if waveLiveSlot == target, waveWriteConsent != .declined {
+            if waveLive?.replacesSynthVersion == true {
+                return "Live: the synth holds a different version of this wave sequence and plays that one. Nothing is written until you allow it."
+            }
+            if waveWriteConsent == .granted {
+                return "Live: every change is stored in \(bankName) on the synth as you make it. Undo and Revert change it back there too."
+            }
+            return "Live: the synth plays this wave sequence. Your first change asks whether to write edits to \(bankName) on the synth."
+        }
+        if waveAudition == target {
+            if !isWritable(bank) { return "Live: the synth plays this wave sequence. \(bankName) cannot be changed." }
+            return waveWriteConsent == .declined
+                ? "Live: the synth plays its own version. Writing to the synth is off, so your edits are NOT heard; they stay in the library."
+                : "Live: the synth plays its own version. Edits are not written to it."
+        }
+        return nil
+    }
+
+    /// Holds or releases middle C on the synth, for listening without a keyboard.
+    func toggleAuditionNote() {
+        if auditionNoteOn { stopAuditionNote() } else {
+            guard liveEdit else { return }
+            try? midi.sendPacket([0x90 | UInt8(channel - 1), 60, 100])
+            auditionNoteOn = true
+        }
+    }
+
+    func stopAuditionNote() {
+        guard auditionNoteOn else { return }
+        try? midi.sendPacket([0x80 | UInt8(channel - 1), 60, 0])
+        auditionNoteOn = false
+    }
 
     @Published var pendingPatchSend: PatchSlot?
 

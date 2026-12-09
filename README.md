@@ -97,15 +97,105 @@ its crossfade into the next step. The same wave always has the same colour.
   it was opened. ROM sequences are shown but locked: copy one to a RAM bank
   (right-click, Copy, then Paste Here) to build on it.
 
-Edits change the library only. The Wavestation takes wave sequences as a whole
-bank, so they reach the synth with Send on the bank's wave sequence list
-(Synth ▸ Send This List to Synth…), which replaces all 32 sequences stored in
-that bank. Tried on the A/D with RAM1: the synth confirmed the load, and
-reading the bank back returned exactly the bytes that were sent, both for the
-unchanged bank and for one with a step added to a sequence, and the added
-step was heard on the synth when the performance was played. There is no live
-audition of a single step; reselect the performance on the synth to hear a
-sequence that was just sent.
+With Live off, edits change the library only. The Wavestation takes wave
+sequences as a whole bank, so they reach the synth with Send on the bank's
+wave sequence list (Synth ▸ Send This List to Synth…), which replaces all 32
+sequences stored in that bank. Tried on the A/D with RAM1: the synth confirmed
+the load, and reading the bank back returned exactly the bytes that were sent,
+both for the unchanged bank and for one with a step added to a sequence, and
+the added step was heard on the synth when the performance was played.
+
+### Hearing a wave sequence on its own (Live)
+
+With Live on, selecting a wave sequence in the browser or opening it in the
+editor makes the synth play that sequence by itself: no performance or patch
+has to be loaded by hand.
+
+- The editor sends a one-part performance and a plain one-oscillator patch
+  (full level, filter open, organ-style envelope, no modulation) to the
+  synth's edit buffers and points the patch at the wave sequence. Play a key,
+  or press Hold a Note in the editor to hold middle C from the Mac. Stored
+  performances and patches are not touched; the effects are those of the
+  performance the audition was built on. Select any performance on the synth
+  to leave the audition.
+- For a RAM bank the editor first reads the bank's wave sequences from the
+  synth (about six seconds, once per bank while Live stays on) and compares
+  them with the library. If they differ the synth still plays its own version
+  and the editor says which sequences differ; Send or Receive the list to
+  bring the two in line.
+- When the other sequences of the bank match, edits to the open sequence can
+  follow on the synth as you make them. **The Wavestation has no edit buffer
+  for wave sequences: each such change is stored in the synth's RAM bank at
+  once.** The editor therefore asks once per session before the first change
+  is written (after a drag has ended, not in the middle of it). If the synth
+  holds a different version of the open sequence, the question says so, and
+  "Write Edits to the Synth" replaces the synth's version with the editor's.
+- Answer "Keep Edits in the Library" and Live only plays the synth's version:
+  edits are then **not heard** and reach the synth with Send as before. The
+  green bar says so and offers "Write Edits to Synth…" to switch writing on
+  after all; switching Live off and on asks again too. Undo and Revert are
+  written to the synth like any other change.
+- Step values, the loop, the start step and its modulation go out as the
+  synth's own parameter messages, a few per change at 40 ms apart (the A/D
+  took runs of 70 to 90 at that pace, and at half of it, without loss; at a
+  fifth of it values went missing), and are heard on the next note. Moving
+  a step is sent the same way, as new values for the steps in between.
+  Adding or removing a step cannot be done by message on the A/D (it
+  ignores the insert-step and delete-step commands), so without spare steps
+  the editor sends the bank's wave sequences again, which takes about six
+  seconds; edits made meanwhile follow afterwards. The name is not sent
+  live.
+- Spare steps make adding and removing steps quick. When the bank has to be
+  sent for a sequence that loops forever (from a start step no later than
+  the loop's end, with no start modulation), the editor sends that sequence
+  with up to 16 unused steps after its last one. Steps after an endless loop
+  are never played, so the sound is the same. From then on a step is added
+  by writing its values into the first spare step and removed by leaving it
+  behind as a spare, with a few messages instead of a bank send; inserting
+  near the front of a long sequence rewrites the steps after it and takes
+  longer. The library never holds the spare steps. Switching Live off sends
+  the bank once more without them; if the app is quit first they stay on
+  the synth until that bank is next sent, and the editor recognises them.
+  Tried on the A/D with RAM1 sequence 27: after the one bank send, a step
+  added at the end took 0.1 to 0.3 s, one removed at the end 0.6 s, a step
+  inserted or removed near the front of 14 steps about 2 s, and the bank
+  read back played the same as the editor's sequence each time. From the
+  app, steps were added and removed without a bank send, and after Live was
+  switched off the synth held the sequence without spare steps.
+- Changing another sequence of the same bank (paste, undo of older work, a
+  receive) ends the following until the sequence is selected again and the
+  bank compared afresh.
+- ROM sequences can be heard but not edited.
+
+Crossfades: the synth cuts a crossfade that does not fit, and the editor now
+does the same, live or not. The crossfade into a step and the one out of it
+together take at most twice the step's duration; shortening a step cuts the
+crossfade into it first, then the one out of it; and a crossfade set on the
+loop's last step is also limited by the loop's first step. All 128 factory
+sequences of the tested unit keep to the first rule (`checkwaveseqs` reports
+it); two do not keep to the loop rule, and the editor leaves those alone
+until the crossfade, the loop or the loop's first step is edited.
+
+Tried on the A/D (OS 1.25) with RAM1 sequence 27, reading the bank back after
+each change and comparing it with the expectation: level, duration (including
+GATE), wave (including an expansion wave), coarse and fine tune, crossfade,
+loop start and end, repeats, direction, start step, modulation source and
+amount, a moved step, an added step and two removed steps all arrived as
+sent. The same was then done from the app (allowing writes, a value change,
+Add Step, changes made during the bank send, Undo, lengthening a step by
+dragging): the synth's bank matched the editor's library, and stored
+performances and patches were byte-identical to the backup throughout. RAM1
+was restored from the backup afterwards and read back identical. The
+audition's sound has not been confirmed by ear yet.
+
+`swift run wstool wavelive audition FILE.syx BANK SLOT` sets up the audition
+and plays three notes. `swift run wstool wavelive edit FILE.syx BANK SLOT
+EDIT... [--expect OUT.syx]` writes edits (such as `level:2:40`, `insert:4:200`,
+`move:2:6`, `loop:3:5`) to the stored sequence on the synth,
+`swift run wstool wavelive restore FILE.syx BANK 0` sends a file's wave
+sequences for a bank back to the synth, and
+`swift run wstool comparewaveseqs A.syx B.syx` compares two files by what
+their sequences play, for checking a readback against the expectation.
 
 `swift run wstool waveusers BANK FILE.syx...` lists which performances play
 each wave sequence of a bank.

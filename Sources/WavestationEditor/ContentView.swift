@@ -75,6 +75,18 @@ struct ContentView: View {
             Text("All \(list.kind.slotsPerBank) \(list.kind.title.lowercased()) in \(WSBanks.name(wire: list.bank)) on the synth will be replaced by the ones shown here. This cannot be undone from the app. Memory protect must be off on the unit.")
         }
         .confirmationDialog(
+            "Write wave sequence edits to the Wavestation?",
+            // Going away without an answer is not a "no"; deferred so that a
+            // button's own answer is taken first.
+            isPresented: Binding(get: { model.waveWriteConsent == .asking },
+                                 set: { if !$0 { DispatchQueue.main.async { model.waveWriteQuestionDismissed() } } })
+        ) {
+            Button("Write Edits to the Synth") { model.answerWaveWrite(true) }
+            Button("Keep Edits in the Library", role: .cancel) { model.answerWaveWrite(false) }
+        } message: {
+            Text(model.waveWriteQuestion)
+        }
+        .confirmationDialog(
             "Send this patch to the Wavestation?",
             isPresented: Binding(get: { model.pendingPatchSend != nil }, set: { if !$0 { model.pendingPatchSend = nil } }),
             presenting: model.pendingPatchSend

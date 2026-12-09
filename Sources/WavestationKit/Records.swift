@@ -172,6 +172,22 @@ public struct WSPerformance: Equatable {
     public func partVelocityZone(_ part: Int) -> (low: Int, high: Int) {
         (Int(partByte(part, 7)), Int(partByte(part, 8)))
     }
+
+    /// This performance reduced to part 1 alone at full level over the whole
+    /// keyboard, for hearing one patch by itself. The effects stay as they are.
+    /// Which patch part 1 plays is set separately.
+    public func audition() -> WSPerformance {
+        var copy = self
+        copy.name = "WS Audition"
+        // An unused part and a plain used one, as the factory performances store them.
+        let unused: [UInt8] = [0x00, 0xFF, 0x63, 0x32, 0x34, 0x00, 0x7F, 0x01, 0x7F, 0, 0, 0, 0, 0, 0xFF, 0x01, 0, 0]
+        let plain: [UInt8] = [0x00, 0x00, 0x63, 0x32, 0x35, 0x00, 0x7F, 0x01, 0x7F, 0, 0, 0, 0, 0, 0x09, 0x00, 0, 0]
+        for part in 0 ..< 8 {
+            let at = Self.partBase + part * Self.partSize
+            copy.raw.replaceSubrange(at ..< at + Self.partSize, with: part == 0 ? plain : unused)
+        }
+        return copy
+    }
 }
 
 // MARK: - Wave sequences
