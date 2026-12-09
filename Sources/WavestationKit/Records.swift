@@ -1,0 +1,194 @@
+import Foundation
+
+// Record layouts (bytes, after de-nibblizing):
+//
+//   Performance  181 = 16 name + 21 effects + 8 parts × 18
+//   Patch        426 = 16 name + 74 settings + 4 oscillators × 84
+//   Wave sequence bank 8784 = 32 headers × 16 + 501 steps × 16 + 32 names × 8
+//
+// Only the fields the librarian needs are interpreted. Everything else is kept
+// byte-for-byte, so a record read from the synth is written back unchanged.
+
+enum WSName {
+    static let length = 16
+
+    static func decode(_ field: ArraySlice<UInt8>) -> String {
+        var chars = [Character]()
+        for byte in field {
+            if byte == 0 { break }
+            chars.append((32 ... 126).contains(byte) ? Character(UnicodeScalar(byte)) : " ")
+        }
+        var text = String(chars)
+        while text.hasSuffix(" ") { text.removeLast() }
+        return text
+    }
+
+    /// Encodes into a 16-byte field, keeping the padding convention the existing
+    /// field uses: patches are space-padded to 16; performances are 15 characters
+    /// plus a NUL.
+    static func encode(_ name: String, existing: ArraySlice<UInt8>, nulTerminated defaultNul: Bool) -> [UInt8] {
+        let firstNul = existing.firstIndex(of: 0).map { $0 - existing.startIndex }
+        let blank = existing.allSatisfy { $0 == 0 }
+        let usesNul = blank ? defaultNul : firstNul != nil
+        let padWithNul = !blank && firstNul != nil && firstNul! < length - 1
+        let limit = usesNul ? length - 1 : length
+
+        var bytes = name.unicodeScalars.prefix(limit).map { scalar -> UInt8 in
+            (32 ... 126).contains(scalar.value) ? UInt8(scalar.value) : 0x20
+        }
+        while bytes.count < limit { bytes.append(padWithNul ? 0 : 0x20) }
+        if usesNul { bytes.append(0) }
+        return bytes
+    }
+}
+
+private func u16(_ raw: [UInt8], _ at: Int) -> Int {
+    (Int(raw[at]) << 8) | Int(raw[at + 1])
+}
+
+// MARK: - Patch
+
+public struct WSWaveRef: Equatable {
+    public let oscillator: Int
+    /// Bank in the records' own numbering; see `WSBanks.wire(forInterior:)`.
+    public let interiorBank: Int
+    public let number: Int
+    /// Numbers below 32 select a wave sequence in that bank; 32 and up are ROM waves.
+    public var isWaveSequence: Bool { number >= 0 && number < 32 }
+}
+
+public struct WSPatch: Equatable {
+    public static let size = 426
+    static let oscBase = 90
+    static let oscSize = 84
+
+    public internal(set) var raw: [UInt8]
+
+    public init(raw: [UInt8]) throws {
+        guard raw.count == Self.size else {
+            throw WSError.unexpectedSize(what: "Patch", expected: Self.size, got: raw.count)
+        }
+        self.raw = raw
+    }
+
+    public var name: String {
+        get { WSName.decode(raw[0 ..< WSName.length]) }
+        set { raw.replaceSubrange(0 ..< WSName.length, with: WSName.encode(newValue, existing: raw[0 ..< WSName.length], nulTerminated: false)) }
+    }
+
+    /// 1 (single), 2 (double) or 4 (quad) oscillators.
+    public var oscillatorCount: Int {
+        switch raw[86] {
+        case 0: return 1
+        case 1: return 2
+        default: return 4
+        }
+    }
+
+    /// Indexes of the oscillators in use: A; A and C; or all four.
+    public var activeWaves: [Int] {
+        switch oscillatorCount {
+        case 1: return [0]
+        case 2: return [0, 2]
+        default: return [0, 1, 2, 3]
+        }
+    }
+
+    /// The waves of the oscillators that are in use.
+    public var waves: [WSWaveRef] {
+        let bankExp = raw[88]
+        return activeWaves.map { osc in
+            let at = Self.oscBase + osc * Self.oscSize
+            let low = Int(raw[at + 2] & 3)
+            let bitA = (bankExp >> UInt8(osc)) & 1
+            let bitB = (bankExp >> UInt8(osc + 4)) & 1
+            let bank = low + (bitB == 1 ? 8 : (bitA == 1 ? 4 : 0))
+            let number = u16(raw, at + 3) + Int(Int8(bitPattern: raw[at + 83]))
+            return WSWaveRef(oscillator: osc, interiorBank: bank, number: number)
+        }
+    }
+}
+
+// MARK: - Performance
+
+public struct WSPart: Equatable {
+    public let index: Int
+    /// Bank in the records' own numbering; see `WSBanks.wire(forInterior:)`.
+    public let interiorBank: Int
+    public let patch: Int
+    public var isUsed: Bool { patch < WSKind.patch.slotsPerBank }
+}
+
+public struct WSPerformance: Equatable {
+    public static let size = 181
+    private static let partBase = 37
+    private static let partSize = 18
+
+    public private(set) var raw: [UInt8]
+
+    public init(raw: [UInt8]) throws {
+        guard raw.count == Self.size else {
+            throw WSError.unexpectedSize(what: "Performance", expected: Self.size, got: raw.count)
+        }
+        self.raw = raw
+    }
+
+    public var name: String {
+        get { WSName.decode(raw[0 ..< WSName.length]) }
+        set { raw.replaceSubrange(0 ..< WSName.length, with: WSName.encode(newValue, existing: raw[0 ..< WSName.length], nulTerminated: true)) }
+    }
+
+    /// All eight parts. A part's bank is split across two fields: the low two bits
+    /// of the bank byte, extended by the top two bits of the part-mode byte.
+    public var parts: [WSPart] {
+        (0 ..< 8).map { index in
+            let at = Self.partBase + index * Self.partSize
+            let bank = Int(raw[at] & 3) + Int((raw[at + 4] >> 6) & 3) * 4
+            return WSPart(index: index, interiorBank: bank, patch: Int(raw[at + 1]))
+        }
+    }
+
+    public var usedParts: [WSPart] { parts.filter(\.isUsed) }
+
+    /// One raw byte of a part (0 bank, 1 patch, 2 level, 5 low key, 6 high key, 9 transpose).
+    public func partByte(_ part: Int, _ offset: Int) -> UInt8 {
+        raw[Self.partBase + part * Self.partSize + offset]
+    }
+
+    /// A part's transpose in semitones.
+    public func partTranspose(_ part: Int) -> Int {
+        Int(Int8(bitPattern: raw[Self.partBase + part * Self.partSize + 9]))
+    }
+}
+
+// MARK: - Wave sequences
+
+public struct WSWaveSequenceBank: Equatable {
+    public static let size = 8784
+    public static let sequenceCount = 32
+    public static let stepCount = 501
+    private static let nameBase = 32 * 16 + 501 * 16 // 8528
+    private static let nameSize = 8
+
+    public private(set) var raw: [UInt8]
+
+    public init(raw: [UInt8]) throws {
+        guard raw.count == Self.size else {
+            throw WSError.unexpectedSize(what: "Wave sequence bank", expected: Self.size, got: raw.count)
+        }
+        self.raw = raw
+    }
+
+    public var names: [String] {
+        (0 ..< Self.sequenceCount).map { index in
+            let at = Self.nameBase + index * Self.nameSize
+            return WSName.decode(raw[at ..< at + Self.nameSize])
+        }
+    }
+
+    /// Start step and loop points of one sequence (indexes into the shared step pool).
+    public func header(_ sequence: Int) -> (startStep: Int, loopStart: Int, loopEnd: Int, loopCount: Int) {
+        let at = sequence * 16
+        return (Int(raw[at + 7]), Int(raw[at + 4]), Int(raw[at + 5]), Int(raw[at + 6]))
+    }
+}
