@@ -46,7 +46,15 @@ struct PatchEditorView: View {
     private func header(_ patch: WSPatch) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("\(WSBanks.name(wire: bank)) patch \(String(format: "%02d", slot))")
+                if let origin = model.returnTo, let name = model.names(origin.list).flatMap({ $0.indices.contains(origin.slot) ? $0[origin.slot] : nil }) {
+                    Button { model.goBack() } label: {
+                        Label(name.isEmpty ? "Back" : name, systemImage: "chevron.left")
+                    }
+                    .fixedSize()
+                    .help("Back to the performance this patch was opened from")
+                }
+                BankTag(wire: bank)
+                Text("patch \(String(format: "%02d", slot))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 TextField("Name", text: $draftName)
@@ -58,8 +66,6 @@ struct PatchEditorView: View {
                         draftName = self.patch?.name ?? draftName
                     }
                     .help("16 characters at most. Press Return to rename.")
-                LiveToggle()
-                    .help("Point part 1 of the performance selected on the Wavestation at this patch and send every edit as you make it. Only the synth's edit buffer changes.")
                 Spacer()
                 Button("Send Patch…") { model.pendingPatchSend = AppModel.PatchSlot(bank: bank, slot: slot) }
                     .fixedSize()

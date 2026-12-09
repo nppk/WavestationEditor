@@ -27,13 +27,100 @@ mixes with your real library (`~/Library/Application Support/Wavestation Editor/
 - Receive performances, patches and wave sequences per bank (RAM1, RAM2, RAM3, ROM, CARD).
 - Send a bank list back to the synth (with confirmation; ROM is read-only).
 - Import and export standard `.syx` files; the library itself is a plain `.syx` file.
-- Rename performances and patches, reorder performances, copy and paste slots between banks.
-- Inspector: a performance's parts and the patches they use, a patch's oscillators,
-  which performances use a patch, raw bytes.
+- Rename performances and patches, rearrange performances by dragging, copy and
+  paste slots between banks, with undo.
+- A performance page with its parts, key zones and velocity zones, leading into
+  the patch each part plays.
+- A wave sequence editor: steps as blocks on a timeline that are dragged into
+  order, stretched and levelled, with waves dragged in from a list.
+
+## The window
+
+The layout takes its cues from Korg's software Wavestation: a display strip at
+the top, bank buttons, and a whole bank in view at once.
+
+- **Display strip.** Bank, slot number and name of whatever is selected, arrows
+  to step to the previous or next slot, the MIDI connection (click it for ports
+  and channel) and the Live switch. It stays put on every page.
+- **Browser** (⌘1). Choose Performances, Patches or Wave Sequences, then a
+  bank. Banks are colour-coded: RAM orange, ROM purple, CARD pink, and the same
+  colours mark every mention of a bank elsewhere. All slots of the bank are
+  laid out in columns, read downwards. The dots at the right of a performance
+  are its parts, each in the colour of the bank its patch comes from; for a
+  patch they are its oscillators, with a wave mark when one plays a wave
+  sequence.
+  - Click selects, ⌘-click and ⇧-click select several, arrow keys walk the
+    grid, Return or a double-click opens the editor.
+  - Drag a performance onto another slot and the two trade places. Hold Option
+    while dropping to copy over the target instead. Hold the dragged slot over
+    another bank button for half a second to carry it into that bank. ⌘Z undoes
+    it. Patches are not dragged: performances point at patches by position, so
+    moving one would change every performance that uses it. Copy and Paste Here
+    in the right-click menu work for both.
+  - The search field looks through every loaded bank at once.
+  - The panel at the right shows the selected slot: a performance's parts, a
+    patch's oscillators and the performances that use it, raw bytes.
+- **Edit** (⌘2). A performance shows its eight parts with bank, patch, level,
+  transpose and key range, a picture of the key zones and velocity zones, and
+  an Edit Patch button per part; the patch editor then has a button back to
+  the performance. Part settings are shown, not yet editable. A patch opens in
+  the patch editor below.
+
+Dragging between banks has not been exercised yet; swapping within a bank,
+undo, search, keyboard stepping and the editor pages have.
+
+## Wave sequence editor
+
+Pick Wave Sequences in the Browser and open one (double-click, Return or the
+Edit button). The sequence is a row of blocks, one per step: the width is the
+step's duration, the filled height its level, the shaded wedge at the right
+its crossfade into the next step. The same wave always has the same colour.
+
+- **Arrange.** Drag a block left or right to move it. Drag its right edge to
+  change the duration, the top line of its fill to change the level. Delete
+  removes the selected steps, Duplicate copies one, and the arrow keys step
+  through them. Shift- or ⌘-click selects several; the controls below and a
+  level drag then change all of them.
+- **Add waves.** The list at the right holds every wave of the A/D with a
+  search field. Drag a wave onto the row to add a step where you drop it, or
+  double-click it to give its wave to the selected steps. A new step takes
+  its timing from the step before it.
+- **Loop.** The green bracket above the row is the loop; drag its ends. Repeats
+  (off, a count, forever), direction, the start step and the start
+  modulation are in the Sequence box. A right-click on a step sets the loop
+  ends or the start step there.
+- **Step box.** Wave, coarse and fine tune, level, duration, crossfade, and
+  Gate (the step holds for as long as the key is down).
+- The 32 wave sequences of a bank share 500 steps; the meter at the top right
+  shows how many are free, and a change that would not fit is refused.
+- Every change can be undone (⌘Z); Revert restores the sequence as it was when
+  it was opened. ROM sequences are shown but locked: copy one to a RAM bank
+  (right-click, Copy, then Paste Here) to build on it.
+
+Edits change the library only. The Wavestation takes wave sequences as a whole
+bank, so they reach the synth with Send on the bank's wave sequence list
+(Synth ▸ Send This List to Synth…), which replaces all 32 sequences stored in
+that bank. Tried on the A/D with RAM1: the synth confirmed the load, and
+reading the bank back returned exactly the bytes that were sent, both for the
+unchanged bank and for one with a step added to a sequence, and the added
+step was heard on the synth when the performance was played. There is no live
+audition of a single step; reselect the performance on the synth to hear a
+sequence that was just sent.
+
+`swift run wstool waveusers BANK FILE.syx...` lists which performances play
+each wave sequence of a bank.
+
+`swift run wstool checkwaveseqs FILE.syx...` checks the step model against
+real banks. For the four banks of the tested A/D, rewriting each of the 128
+sequences unchanged reproduces the bank byte for byte, except one factory
+sequence whose stored start link is stale. One field is not recomputed: the
+per-step position table the synth uses for start modulation is kept as
+stored, so a sequence with a modulated start may start slightly off after its
+steps are moved or retimed.
 
 ## Patch editor
 
-Select a patch in a bank's Patches list to edit it. Each oscillator has a tab
+Select a patch in the Browser and open Edit. Each oscillator has a tab
 with its wave, pitch, filter, envelopes, LFOs and pan; the Mix tab has the
 vector (mix) envelope with draggable points; Info shows where the patch is used
 and its raw bytes. Edits change the library right away; Revert restores the
@@ -46,11 +133,11 @@ patch as it was when it was opened.
   part; Revert resends the whole patch. Only the synth's edit buffers change.
   The other parts of the performance keep sounding, so a one-part performance
   gives the cleanest audition.
-- With Live on, clicking a performance in a Performances list selects it on
+- With Live on, selecting a performance in the Browser selects it on
   the synth (bank select, program change, then the current-bank and
   current-number parameters). Confirmed on the A/D's display for RAM1, RAM2,
-  RAM3 and ROM. The Live switch appears in both the performance view and the
-  patch editor and is one shared setting.
+  RAM3 and ROM. The Live switch sits in the display strip and is one shared
+  setting; the performance the synth is on is marked in the grid.
 - Live needs "Parameters" on the synth's MIDI page set to RECOGNIZE (with it
   OFF the synth ignores the changes); the app reads the setup block when Live
   is switched on and says so if it is off.
@@ -72,10 +159,14 @@ patches that carry stale ones.
 
 ## Not done yet
 
-- Editing performance and wave sequence parameters.
-- Choosing macros, copying one oscillator to another, undo beyond Revert.
+- Editing performance parts.
+- Copying wave sequences between banks has only been checked in the model.
+- Choosing macros, copying one oscillator to another, undo for patch parameter
+  edits beyond Revert.
+- Moving patches while keeping the performances that use them pointed at the
+  right slot.
 - All-data dumps (function 50h), system setup and multi setups are skipped on import.
-- Writing a patch to a memory slot and sending whole banks have not been tried against hardware.
+- Writing a patch to a memory slot and sending patch or performance banks have not been tried against hardware (a wave sequence bank has).
 
 ## Tested against hardware
 

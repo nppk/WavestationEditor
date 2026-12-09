@@ -3,25 +3,33 @@ import WavestationKit
 
 struct ContentView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.undoManager) private var undoManager
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView()
-                .navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 320)
-        } detail: {
-            VStack(spacing: 0) {
-                if let list = model.selection {
-                    BankListView(list: list)
-                } else {
-                    Text("Select a bank in the sidebar.")
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            DisplayHeader()
+            Divider()
+            Group {
+                switch model.page {
+                case .browser: BrowserView()
+                case .edit: EditPage()
                 }
-                Divider()
-                StatusBar()
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Divider()
+            StatusBar()
         }
+        .navigationTitle("Wavestation Editor")
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Page", selection: $model.page) {
+                    Text("Browser").tag(AppModel.Page.browser)
+                    Text("Edit").tag(AppModel.Page.edit)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .help("Browser shows a whole bank. Edit opens the selected slot.")
+            }
             ToolbarItemGroup {
                 Button { model.receiveSelection() } label: {
                     Label("Receive", systemImage: "arrow.down.circle")
@@ -47,6 +55,10 @@ struct ContentView: View {
                 .disabled(!model.canExportBank)
             }
         }
+        .onAppear { model.undoManager = undoManager }
+        .onChange(of: undoManager) { model.undoManager = $0 }
+        // With Live on, the synth follows the selected slot on either page.
+        .task(id: followKey) { model.followSelection() }
         .alert(item: $model.alert) { message in
             Alert(title: Text(message.title), message: Text(message.text), dismissButton: .default(Text("OK")))
         }
@@ -73,41 +85,121 @@ struct ContentView: View {
             Text("The patch goes to the synth's edit buffer and replaces whatever is being edited there. Stored patches stay as they are until you write the patch on the unit.")
         }
     }
+
+    private var followKey: String {
+        guard let list = model.selection, let slot = model.selectedSlot else { return "none-\(model.liveEdit)" }
+        return "\(list.bank)-\(list.kind.rawValue)-\(slot)-\(model.liveEdit)"
+    }
 }
 
-// MARK: - Sidebar
+// MARK: - Display
 
-struct SidebarView: View {
+/// The strip at the top of the window: what is selected, the MIDI connection
+/// and the Live switch, always in the same place on every page.
+struct DisplayHeader: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.colorScheme) private var windowScheme
+    @State private var showMIDI = false
 
     var body: some View {
-        List(selection: $model.selection) {
-            ForEach(model.banks) { bank in
-                Section(bank.writable ? bank.name : "\(bank.name) (read-only)") {
-                    ForEach(WSKind.allCases) { kind in
-                        let loaded = model.library.has(kind, bank: bank.wire)
-                        HStack {
-                            Label(kind.title, systemImage: icon(kind))
-                            Spacer()
-                            Text(loaded ? "\(kind.slotsPerBank)" : "—")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                        .tag(SlotList(bank: bank.wire, kind: kind))
+        HStack(alignment: .center, spacing: 14) {
+            HStack(spacing: 2) {
+                stepButton("chevron.left", -1).help("Previous slot")
+                stepButton("chevron.right", 1).help("Next slot")
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    if let list = model.selection {
+                        BankTag(wire: list.bank)
+                        Text(caption(list))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                    if onSynth {
+                        Label("on the synth", systemImage: "dot.radiowaves.left.and.right")
+                            .font(.caption)
+                            .foregroundStyle(.green)
                     }
                 }
+                Text(title)
+                    .font(.system(size: 25, weight: .semibold, design: .rounded))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 12)
+            VStack(alignment: .trailing, spacing: 7) {
+                midiButton
+                LiveToggle()
+                    .help("While on, the Wavestation follows the editor: clicking a performance selects it on the synth, and an open patch is put on part 1 and follows every edit. Only the synth's edit buffer changes.")
             }
         }
-        .listStyle(.sidebar)
-        .safeAreaInset(edge: .bottom) { MIDISettingsView() }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 11)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.display))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.10), lineWidth: 1))
+        .environment(\.colorScheme, .dark)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
     }
 
-    private func icon(_ kind: WSKind) -> String {
-        switch kind {
-        case .performance: return "pianokeys"
-        case .patch: return "waveform"
-        case .waveSequence: return "square.stack.3d.forward.dottedline"
+    private func stepButton(_ symbol: String, _ offset: Int) -> some View {
+        Button { model.step(offset) } label: {
+            Image(systemName: symbol)
+                .font(.title3.weight(.semibold))
+                .frame(width: 26, height: 40)
+                .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .disabled(model.selection.flatMap { model.names($0) } == nil)
+    }
+
+    private var onSynth: Bool {
+        guard let list = model.selection, list.kind == .performance, let slot = model.selectedSlot else { return false }
+        return model.synthPerformance == AppModel.PatchSlot(bank: list.bank, slot: slot)
+    }
+
+    private func caption(_ list: SlotList) -> String {
+        if let slot = model.selectedSlot {
+            return "\(list.kind.singular.uppercased()) \(String(format: "%02d", slot))"
+        }
+        return list.kind.title.uppercased()
+    }
+
+    private var title: String {
+        guard let list = model.selection else { return "Wavestation" }
+        guard let names = model.names(list) else { return "Not loaded yet" }
+        if let slot = model.selectedSlot, names.indices.contains(slot) {
+            return names[slot].isEmpty ? "(unnamed)" : names[slot]
+        }
+        if model.selectedSlots.isEmpty { return "\(WSBanks.name(wire: list.bank)) \(list.kind.title)" }
+        return "\(model.selectedSlots.count) \(list.kind.title.lowercased()) selected"
+    }
+
+    private var midiButton: some View {
+        Button { showMIDI = true } label: {
+            HStack(spacing: 6) {
+                Circle()
+                    .fill(model.midiActive ? Color.green : Color.secondary.opacity(0.4))
+                    .frame(width: 7, height: 7)
+                Text(portName)
+                Text("ch \(model.channel)").foregroundStyle(.secondary)
+                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+            }
+            .font(.callout)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("MIDI ports and channel. The dot is green while MIDI is arriving from the synth.")
+        .popover(isPresented: $showMIDI, arrowEdge: .bottom) {
+            MIDISettingsView()
+                .frame(width: 290)
+                .padding(14)
+                .environment(\.colorScheme, windowScheme)
+        }
+    }
+
+    private var portName: String {
+        model.destinations.first { $0.id == model.destinationID }?.name ?? "No MIDI output"
     }
 }
 
@@ -115,10 +207,9 @@ struct MIDISettingsView: View {
     @EnvironmentObject private var model: AppModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Divider()
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 5) {
-                Text("MIDI").font(.caption).foregroundStyle(.secondary)
+                Text("MIDI").font(.headline)
                 Spacer()
                 Circle()
                     .fill(model.midiActive ? Color.green : Color.secondary.opacity(0.3))
@@ -145,10 +236,6 @@ struct MIDISettingsView: View {
                     .disabled(model.busy)
             }
         }
-        .controlSize(.small)
-        .padding(.horizontal, 12)
-        .padding(.bottom, 10)
-        .background(.bar)
     }
 }
 
@@ -170,101 +257,34 @@ struct StatusBar: View {
     }
 }
 
-// MARK: - Bank list
+// MARK: - Edit page
 
-struct BankListView: View {
+/// The editor for whichever single slot is selected.
+struct EditPage: View {
     @EnvironmentObject private var model: AppModel
-    let list: SlotList
 
     var body: some View {
-        if let names = model.names(list) {
-            HSplitView {
-                if list.kind == .patch {
-                    // Patches get the full editor; the list stays narrow beside it.
-                    slotList(names)
-                        .frame(minWidth: 230, idealWidth: 260, maxWidth: 360)
-                    Group {
-                        if model.selectedSlots.count == 1, let slot = model.selectedSlots.first {
-                            PatchEditorView(bank: list.bank, slot: slot)
-                                .id("\(list.bank)-\(slot)")
-                        } else {
-                            Text(model.selectedSlots.isEmpty ? "Select a patch to edit it." : "\(model.selectedSlots.count) patches selected")
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
-                    .frame(minWidth: 520, maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .windowBackgroundColor))
-                } else {
-                    slotList(names)
-                        .frame(minWidth: 320)
-                    InspectorView(list: list)
-                        .frame(minWidth: 280, idealWidth: 320, maxWidth: 420)
+        if let list = model.selection, let slot = model.selectedSlot, model.names(list) != nil {
+            Group {
+                switch list.kind {
+                case .performance:
+                    PerformanceView(bank: list.bank, slot: slot)
+                case .patch:
+                    PatchEditorView(bank: list.bank, slot: slot)
+                case .waveSequence:
+                    WaveSequenceView(bank: list.bank, slot: slot)
                 }
             }
-            .navigationTitle("\(WSBanks.name(wire: list.bank)) \(list.kind.title)")
+            .id("\(list.bank)-\(list.kind.rawValue)-\(slot)")
         } else {
-            VStack(spacing: 12) {
-                Text("\(WSBanks.name(wire: list.bank)) \(list.kind.title.lowercased()) have not been loaded yet.")
+            VStack(spacing: 10) {
+                Text(model.selectedSlots.count > 1 ? "Several slots are selected." : "Nothing is selected.")
                     .font(.title3)
-                Text("Read them from the synth over MIDI, or import a SysEx file that contains this bank.")
+                Text("Pick one slot in the Browser to edit it.")
                     .foregroundStyle(.secondary)
-                HStack {
-                    Button("Receive from Wavestation") { model.receiveSelection() }
-                        .disabled(model.busy)
-                    Button("Receive Entire Bank") { model.receiveBank() }
-                        .disabled(model.busy)
-                    Button("Import SysEx File…") { model.importSyx() }
-                }
+                Button("Back to Browser") { model.page = .browser }
             }
-            .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .navigationTitle("\(WSBanks.name(wire: list.bank)) \(list.kind.title)")
-        }
-    }
-
-    private func slotList(_ names: [String]) -> some View {
-        List(selection: $model.selectedSlots) {
-            ForEach(Array(names.enumerated()), id: \.offset) { index, name in
-                HStack(spacing: 10) {
-                    Text(String(format: "%02d", index))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                    Text(name.isEmpty ? "(unnamed)" : name)
-                        .foregroundStyle(name.isEmpty ? .secondary : .primary)
-                    Spacer()
-                    Text(summary(index))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                }
-                .tag(index)
-            }
-            .onMove(perform: list.kind == .performance
-                ? { model.movePerformances(bank: list.bank, from: $0, to: $1) }
-                : nil)
-        }
-        .contextMenu(forSelectionType: Int.self) { _ in
-            if list.kind != .waveSequence {
-                Button("Copy Slots") { model.copySlots() }.disabled(!model.canCopy)
-                Button("Paste Slots") { model.pasteSlots() }.disabled(!model.canPaste)
-            }
-        }
-    }
-
-    private func summary(_ index: Int) -> String {
-        guard let data = model.library.banks[list.bank] else { return "" }
-        switch list.kind {
-        case .performance:
-            guard let parts = data.performances?[index].usedParts else { return "" }
-            return parts.isEmpty ? "no parts" : "\(parts.count) part\(parts.count == 1 ? "" : "s")"
-        case .patch:
-            guard let patch = data.patches?[index] else { return "" }
-            let sequences = patch.waves.filter(\.isWaveSequence).count
-            let structure = ["1": "single", "2": "double", "4": "quad"]["\(patch.oscillatorCount)"] ?? ""
-            return sequences == 0 ? structure : "\(structure) · \(sequences) wave seq"
-        case .waveSequence:
-            return ""
         }
     }
 }
@@ -278,7 +298,7 @@ struct InspectorView: View {
     var body: some View {
         Group {
             if model.selectedSlots.count == 1, let slot = model.selectedSlots.first {
-                SlotInspector(list: list, slot: slot)
+                SlotInspector(list: list, slot: slot, showsEditButton: true)
                     .id("\(list.bank)-\(list.kind.rawValue)-\(slot)")
             } else {
                 Text(model.selectedSlots.isEmpty ? "Select a slot to see its details." : "\(model.selectedSlots.count) slots selected")
@@ -286,6 +306,7 @@ struct InspectorView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 }
@@ -296,6 +317,8 @@ struct SlotInspector: View {
     let slot: Int
     /// The patch editor has its own name field above this view.
     var showsName = true
+    /// The browser's side panel offers a way into the editor.
+    var showsEditButton = false
     @State private var draftName = ""
     @State private var showBytes = false
 
@@ -305,9 +328,17 @@ struct SlotInspector: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 if showsName {
-                    Text("\(WSBanks.name(wire: list.bank)) \(list.kind.singular) \(String(format: "%02d", slot))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        BankTag(wire: list.bank)
+                        Text("\(list.kind.singular) \(String(format: "%02d", slot))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if showsEditButton {
+                            Button("Edit") { model.page = .edit }
+                                .help("Open this \(list.kind.singular) in the editor. Double-clicking the slot or pressing Return does the same.")
+                        }
+                    }
                 }
 
                 if !showsName {
@@ -327,8 +358,6 @@ struct SlotInspector: View {
                         Spacer()
                     }
                     if list.kind == .performance {
-                        LiveToggle()
-                            .help("Select on the Wavestation whichever performance you click here.")
                         performanceDetails
                     } else {
                         patchDetails
@@ -349,12 +378,6 @@ struct SlotInspector: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .onAppear { draftName = currentName }
-        // With Live on, the synth switches to the performance that is clicked.
-        .task(id: "\(list.bank)-\(list.kind.rawValue)-\(slot)-\(model.liveEdit)") {
-            if model.liveEdit, list.kind == .performance, showsName {
-                model.selectPerformance(bank: list.bank, slot: slot)
-            }
-        }
         .onChange(of: currentName) { draftName = $0 }
     }
 
@@ -383,11 +406,12 @@ struct SlotInspector: View {
                 Text("No parts in use.").foregroundStyle(.secondary)
             }
             ForEach(parts, id: \.index) { part in
-                HStack {
-                    Text("\(part.index + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 16, alignment: .trailing)
-                    Text("\(WSBanks.name(interior: part.interiorBank)) patch \(String(format: "%02d", part.patch))")
-                    Spacer()
-                    Text(patchName(part) ?? "").foregroundStyle(.secondary).lineLimit(1)
+                HStack(spacing: 6) {
+                    Text("\(part.index + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 14, alignment: .trailing)
+                    BankTag(interior: part.interiorBank)
+                    Text(String(format: "%02d", part.patch)).monospacedDigit().foregroundStyle(.secondary)
+                    Text(patchName(part) ?? "").lineLimit(1)
+                    Spacer(minLength: 0)
                 }
             }
         }
@@ -448,10 +472,15 @@ struct SlotInspector: View {
 
     @ViewBuilder private var waveSequenceDetails: some View {
         if let sequences = data?.waveSequences {
-            let header = sequences.header(slot)
-            Text("Starts at step \(header.startStep) of the bank's shared pool; loop \(header.loopStart)–\(header.loopEnd).")
+            let sequence = sequences.sequence(slot)
+            let loop = sequence.loopRepeats == 0 ? "no loop"
+                : "loops steps \(sequence.loopStart + 1)–\(sequence.loopEnd + 1)"
+                    + (sequence.loopRepeats == WSWaveSequence.infiniteRepeats ? " forever" : " \(sequence.loopRepeats)×")
+            Text("\(sequence.steps.count) step\(sequence.steps.count == 1 ? "" : "s"), \(loop).")
                 .foregroundStyle(.secondary)
-            Text("Wave sequences travel as a whole bank. Editing individual steps is not implemented yet.")
+            SequenceStrip(sequence: sequence)
+                .frame(height: 44)
+            Text("\(sequences.freeStepCount) of the bank's \(WSWaveSequenceBank.usableSteps) shared steps are free.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

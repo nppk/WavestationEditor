@@ -24,6 +24,13 @@ struct WavestationEditorApp: App {
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(model.library.banks.isEmpty)
             }
+            CommandGroup(before: .toolbar) {
+                Button("Browser") { model.page = .browser }
+                    .keyboardShortcut("1")
+                Button("Edit Selected Slot") { model.page = .edit }
+                    .keyboardShortcut("2")
+                Divider()
+            }
             CommandMenu("Slots") {
                 Button("Copy Slots") { model.copySlots() }
                     .keyboardShortcut("c", modifiers: [.command, .shift])

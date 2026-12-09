@@ -51,12 +51,94 @@ func demoPerformance(_ index: Int) -> WSPerformance {
 }
 
 func demoSequences() -> WSWaveSequenceBank {
-    var raw = [UInt8](repeating: 0, count: WSWaveSequenceBank.size)
+    var bank = WSWaveSequenceBank.blank()
     for index in 0 ..< 32 {
-        let at = 8528 + index * 8
-        raw.replaceSubrange(at ..< at + 8, with: Array(String(format: "DemoSq%02d", index).utf8))
+        var sequence = WSWaveSequence(steps: (0 ... index % 9 + 1).map { step in
+            WSWaveStep(wave: 32 + (index * 7 + step * 13) % 300, coarse: [0, 0, 12, -12, 7][(index + step) % 5],
+                       crossfade: step % 3 * 4, duration: 6 + (index + step * 5) % 30, level: 99 - step % 4 * 15)
+        })
+        sequence.loopStart = index % 2
+        sequence.loopEnd = sequence.steps.count - 1
+        sequence.backAndForth = index % 3 == 0
+        try! bank.setSequence(index, sequence)
+        bank.setName(index, String(format: "Demo %02d", index))
     }
-    return try! WSWaveSequenceBank(raw: raw)
+    return bank
+}
+
+/// Lists, for every wave sequence of one bank, the performances that play it
+/// through one of their patches.
+func waveUsers(bankName: String, paths: [String]) {
+    guard let target = bankNames[bankName] else { print("Unknown bank \(bankName)"); exit(1) }
+    var library = WSLibrary()
+    for path in paths {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { print("Cannot read \(path)"); exit(1) }
+        _ = library.importSyx(data)
+    }
+    guard let names = library.banks[target]?.waveSequences?.names else { print("No wave sequences for \(bankName) in those files."); exit(1) }
+    var users = [Int: [String]]()
+    for bank in library.banks.keys.sorted() {
+        for (slot, performance) in (library.banks[bank]?.performances ?? []).enumerated() {
+            for part in performance.parts {
+                guard let patchBank = WSBanks.wire(forInterior: part.interiorBank),
+                      let patches = library.banks[patchBank]?.patches, patches.indices.contains(part.patch) else { continue }
+                let patch = patches[part.patch]
+                for wave in patch.waves where wave.isWaveSequence && WSBanks.wire(forInterior: wave.interiorBank) == target {
+                    let line = "\(WSBanks.name(wire: bank)) \(String(format: "%02d", slot)) \(performance.name) (part \(part.index + 1): \(WSBanks.name(wire: patchBank)) patch \(part.patch) \(patch.name), osc \(wave.oscillator + 1))"
+                    users[wave.number, default: []].append(line)
+                }
+            }
+        }
+    }
+    for (index, name) in names.enumerated() {
+        let lines = users[index] ?? []
+        print("\(String(format: "%02d", index)) \(name): " + (lines.isEmpty ? "not used by any performance in these files" : ""))
+        for line in lines.prefix(4) { print("      \(line)") }
+        if lines.count > 4 { print("      … and \(lines.count - 4) more") }
+    }
+}
+
+/// Rewrites every wave sequence of every bank in the files unchanged and
+/// reports whether the bank's bytes survive, then exercises an edit.
+func checkWaveSequences(_ paths: [String]) {
+    var banks = 0
+    for path in paths {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { print("Cannot read \(path)"); exit(1) }
+        var library = WSLibrary()
+        _ = library.importSyx(data)
+        for bank in library.banks.keys.sorted() {
+            guard let original = library.banks[bank]?.waveSequences else { continue }
+            banks += 1
+            var copy = original
+            var steps = 0, changedSequences = [String]()
+            for index in 0 ..< WSWaveSequenceBank.sequenceCount {
+                let before = copy
+                let sequence = copy.sequence(index)
+                steps += sequence.steps.count
+                do { try copy.setSequence(index, sequence) } catch { print("  \(index): \(error.localizedDescription)"); continue }
+                if copy != before {
+                    let differing = zip(copy.raw, before.raw).enumerated().filter { $0.element.0 != $0.element.1 }.map(\.offset)
+                    changedSequences.append("\(index) “\(original.names[index])” (bytes \(differing.map(String.init).joined(separator: ", ")))")
+                }
+            }
+            // An edit and its reverse must also leave nothing behind but the same sequence.
+            var edited = copy
+            var grown = edited.sequence(0)
+            let room = edited.freeStepCount
+            if room > 0 {
+                grown.steps.insert(WSWaveStep(wave: 40), at: 0)
+                try? edited.setSequence(0, grown)
+                grown.steps.removeFirst()
+                try? edited.setSequence(0, grown)
+            }
+            let editOK = (0 ..< WSWaveSequenceBank.sequenceCount).allSatisfy { edited.sequence($0) == copy.sequence($0) }
+                && edited.freeStepCount == copy.freeStepCount
+            print("\(WSBanks.name(wire: bank)): \(steps) steps in use, \(original.freeStepCount) free. "
+                + (changedSequences.isEmpty ? "Every sequence rewrites byte for byte." : "Rewriting changed: \(changedSequences.joined(separator: "; "))")
+                + (editOK ? " Insert and remove leaves the sequences as they were." : " INSERT/REMOVE CHANGED SOMETHING."))
+        }
+    }
+    if banks == 0 { print("No wave sequence banks found in those files."); exit(1) }
 }
 
 func demoLibrary() -> WSLibrary {
@@ -108,7 +190,7 @@ func selftest() {
     let seqMessage = WSDump.waveSequenceBank(bank: 0, sequences: sequences).message()
     check(seqMessage.bytes.count == 17576, "wave sequence bank dump is 17576 bytes on the wire")
     check((try? WSDump.decode(seqMessage))?.dump == .waveSequenceBank(bank: 0, sequences: sequences), "wave sequence bank round trip is byte-exact")
-    check(demoSequences().names[5] == "DemoSq05", "wave sequence names decode")
+    check(demoSequences().names[5] == "Demo 05", "wave sequence names decode")
 
     // Single dumps
     let single = WSDump.singlePatch(bank: 4, number: 12, patch: patches[3]).message()
@@ -187,6 +269,29 @@ func patchParameterChecks() {
     let slots: [(WSPatchParam, Int)] = WSPatchParams.common.map { ($0, 0) }
         + (0 ..< 4).flatMap { wave in WSPatchParams.wave.map { ($0, wave) } }
     check(Set(WSPatchParams.all.map(\.id)).count == WSPatchParams.all.count, "patch parameter names are unique")
+    do {
+        var bank = demoSequences()
+        let untouched = (1 ..< 32).map { bank.sequence($0) }
+        let free = bank.freeStepCount
+        var sequence = bank.sequence(0)
+        check(sequence.steps.count == 2 && sequence.steps[1].coarse == 0 && sequence.steps[1].duration == 11, "wave sequence steps decode in playing order")
+        sequence.steps.insert(WSWaveStep(wave: 400, coarse: -5, crossfade: 7, duration: WSWaveStep.gate, level: 50), at: 1)
+        sequence.steps.swapAt(0, 2)
+        sequence.loopStart = 1
+        sequence.loopEnd = 2
+        sequence.loopRepeats = 3
+        sequence.startStep = 2
+        sequence.modSource = 9
+        sequence.modAmount = -40
+        try! bank.setSequence(0, sequence)
+        check(bank.sequence(0) == sequence, "an edited wave sequence reads back as written")
+        check(bank.sequence(0).steps[1].wave == 400 && bank.sequence(0).steps[1].isGate, "expanded waves and gate steps survive")
+        check((1 ..< 32).map { bank.sequence($0) } == untouched && bank.freeStepCount == free - 1, "editing one wave sequence leaves the others and the pool intact")
+        sequence.steps = Array(repeating: WSWaveStep(), count: 600)
+        check((try? bank.setSequence(0, sequence)) == nil, "a wave sequence that does not fit the shared pool is refused")
+        bank.setName(3, "LongNameHere")
+        check(bank.names[3] == "LongNam", "wave sequence names are cut to seven characters")
+    }
     check(WSPerformanceSelect.channelMessages(bank: 1, number: 3, channel: 0) == [[0xB0, 0, 0], [0xB0, 32, 0], [0xC0, 53]]
         && WSPerformanceSelect.channelMessages(bank: 4, number: 7, channel: 2) == [[0xB2, 0, 0], [0xB2, 32, 2], [0xC2, 7]]
         && WSPerformanceSelect.channelMessages(bank: 2, number: 10, channel: 0).last == [0xC0, 10]
@@ -1117,6 +1222,10 @@ case "info" where arguments.count == 2:
     info(arguments.last!)
 case "ports":
     ports()
+case "waveusers" where arguments.count >= 3:
+    waveUsers(bankName: arguments[1], paths: Array(arguments.dropFirst(2)))
+case "checkwaveseqs" where arguments.count >= 2:
+    checkWaveSequences(Array(arguments.dropFirst()))
 case "checkpatches" where arguments.count >= 2:
     checkPatches(Array(arguments.dropFirst()))
 case "demo" where arguments.count == 2:
@@ -1132,6 +1241,8 @@ default:
     print("""
     usage: wstool selftest | info FILE.syx | ports | demo FILE.syx
            wstool checkpatches FILE.syx...
+           wstool checkwaveseqs FILE.syx...
+           wstool waveusers BANK FILE.syx...
            wstool identify [--port NAME]
            wstool linktest [--port NAME] [--channel N]
            wstool cabletest --in NAME --out NAME

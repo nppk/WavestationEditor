@@ -9,6 +9,12 @@ struct SlotList: Hashable {
     let kind: WSKind
 }
 
+/// One slot of one list.
+struct SlotRef: Hashable {
+    let list: SlotList
+    let slot: Int
+}
+
 struct AlertMessage: Identifiable {
     let id = UUID()
     let title: String
@@ -28,6 +34,30 @@ final class AppModel: ObservableObject {
     }
 
     @Published var selectedSlots: Set<Int> = []
+
+    enum Page: Hashable { case browser, edit }
+
+    /// The browser shows a whole bank; the editor shows the one selected slot.
+    @Published var page = Page.browser {
+        didSet { if page == .browser { returnTo = nil } }
+    }
+
+    /// Text typed in the browser's search field; searches every loaded bank.
+    @Published var search = ""
+
+    /// The performance the synth was last switched to while Live is on.
+    @Published var synthPerformance: PatchSlot?
+
+    /// Where Back in the patch editor returns to after opening a part's patch.
+    @Published var returnTo: SlotRef?
+
+    /// The window's undo manager, handed over by the view.
+    var undoManager: UndoManager?
+
+    /// Rows per column in the slot grid, kept by the grid for the arrow keys.
+    var gridRows = 13
+
+    var selectedSlot: Int? { selectedSlots.count == 1 ? selectedSlots.first : nil }
 
     @Published var status = "Ready"
     @Published var busy = false
@@ -109,6 +139,107 @@ final class AppModel: ObservableObject {
         refreshPorts()
 
         selection = SlotList(bank: banks[0].wire, kind: .performance)
+
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            let handled = MainActor.assumeIsolated { self?.handleKey(event) ?? false }
+            return handled ? nil : event
+        }
+    }
+
+    // MARK: Navigation
+
+    /// Shows a list, optionally with one slot selected and on a given page.
+    func show(_ list: SlotList, slot: Int? = nil, page: Page? = nil) {
+        selection = list
+        selectedSlots = slot.map { [$0] } ?? []
+        anchorSlot = slot
+        if let page { self.page = page }
+    }
+
+    private var anchorSlot: Int?
+
+    /// A click on a slot: plain selects it, Command toggles it, Shift extends
+    /// the selection from the slot clicked before.
+    func click(_ slot: Int, modifiers: NSEvent.ModifierFlags) {
+        if modifiers.contains(.command) {
+            selectedSlots.formSymmetricDifference([slot])
+            anchorSlot = slot
+        } else if modifiers.contains(.shift), let anchor = anchorSlot {
+            selectedSlots = Set(min(anchor, slot) ... max(anchor, slot))
+        } else {
+            selectedSlots = [slot]
+            anchorSlot = slot
+        }
+    }
+
+    /// Moves the selection by a number of slots, staying inside the bank.
+    func step(_ offset: Int) {
+        guard let list = selection, let count = names(list)?.count, count > 0 else { return }
+        guard let current = selectedSlot else {
+            selectedSlots = [0]
+            anchorSlot = 0
+            return
+        }
+        let next = current + offset
+        guard (0 ..< count).contains(next) else { return }
+        selectedSlots = [next]
+        anchorSlot = next
+    }
+
+    /// Arrow keys walk the slot grid and Return opens the editor, unless a text
+    /// field is being typed in.
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard alert == nil, pendingSend == nil, pendingPatchSend == nil else { return false }
+        if NSApp.keyWindow?.firstResponder is NSText { return false }
+        guard event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
+        if page == .edit {
+            // In the wave sequence editor the keys act on its steps.
+            guard selection?.kind == .waveSequence, selectedSlot != nil else { return false }
+            switch event.keyCode {
+            case 51, 117: deleteSelectedSteps()
+            case 123: stepSelection(-1)
+            case 124: stepSelection(1)
+            default: return false
+            }
+            return true
+        }
+        guard search.isEmpty else { return false }
+        switch event.keyCode {
+        case 125: step(1)
+        case 126: step(-1)
+        case 123: step(-gridRows)
+        case 124: step(gridRows)
+        case 36, 76:
+            guard selectedSlot != nil else { return false }
+            page = .edit
+        default: return false
+        }
+        return true
+    }
+
+    /// Opens the patch a performance's part plays, remembering the way back.
+    func openPatch(of part: WSPart, from performance: SlotRef) {
+        guard let wire = WSBanks.wire(forInterior: part.interiorBank),
+              patch(bank: wire, slot: part.patch) != nil else { return }
+        show(SlotList(bank: wire, kind: .patch), slot: part.patch, page: .edit)
+        returnTo = performance
+    }
+
+    func goBack() {
+        guard let target = returnTo else { return }
+        returnTo = nil
+        show(target.list, slot: target.slot, page: .edit)
+    }
+
+    /// With Live on, the synth follows whatever single slot is selected: a
+    /// performance is selected on the synth, a patch is put on part 1.
+    func followSelection() {
+        guard liveEdit, let list = selection, let slot = selectedSlot else { return }
+        switch list.kind {
+        case .performance: selectPerformance(bank: list.bank, slot: slot)
+        case .patch: auditionPatch(PatchSlot(bank: list.bank, slot: slot))
+        case .waveSequence: break
+        }
     }
 
     // MARK: MIDI
@@ -317,27 +448,240 @@ final class AppModel: ObservableObject {
     }
 
     func rename(_ list: SlotList, slot: Int, to name: String) {
+        let ref = SlotRef(list: list, slot: slot)
         switch list.kind {
-        case .performance: library.banks[list.bank]?.performances?[slot].name = name
-        case .patch: library.banks[list.bank]?.patches?[slot].name = name
-        case .waveSequence: break
+        case .performance:
+            guard var record = library.banks[list.bank]?.performances?[slot] else { return }
+            record.name = name
+            write([RecordWrite(ref: ref, raw: record.raw)], actionName: "Rename")
+        case .patch:
+            guard var record = library.banks[list.bank]?.patches?[slot] else { return }
+            record.name = name
+            write([RecordWrite(ref: ref, raw: record.raw)], actionName: "Rename")
+        case .waveSequence:
+            guard var sequences = library.banks[list.bank]?.waveSequences else { return }
+            sequences.setName(slot, name)
+            setWaveSequences(sequences, bank: list.bank, actionName: "Rename")
         }
     }
 
-    /// Only performances can be reordered: nothing in a bank points at them, while
-    /// moving a patch would silently change every performance that uses it.
-    func movePerformances(bank: UInt8, from offsets: IndexSet, to destination: Int) {
-        library.banks[bank]?.performances?.move(fromOffsets: offsets, toOffset: destination)
-        selectedSlots = []
+    // MARK: Wave sequences
+
+    /// Steps selected in the wave sequence editor, counted from 0.
+    @Published var selectedSteps: Set<Int> = []
+
+    func waveSequence(bank: UInt8, slot: Int) -> WSWaveSequence? {
+        guard let sequences = library.banks[bank]?.waveSequences,
+              (0 ..< WSWaveSequenceBank.sequenceCount).contains(slot) else { return nil }
+        return sequences.sequence(slot)
+    }
+
+    /// The bank as it was when a drag or slider movement began, so that the
+    /// whole movement undoes in one go.
+    private var waveSequenceUndoBase: (bank: UInt8, data: WSWaveSequenceBank)?
+
+    /// Changes one wave sequence. `continuous` marks one of many small changes
+    /// during a drag; `finishWaveSequenceEdit` then closes the movement.
+    func editWaveSequence(bank: UInt8, slot: Int, _ actionName: String, continuous: Bool = false,
+                          _ change: (inout WSWaveSequence) -> Void) {
+        guard let old = library.banks[bank]?.waveSequences else { return }
+        var sequence = old.sequence(slot)
+        change(&sequence)
+        sequence.clampMarkers()
+        var updated = old
+        do {
+            try updated.setSequence(slot, sequence)
+        } catch {
+            alert = AlertMessage(title: "\(actionName) is not possible", text: error.localizedDescription)
+            return
+        }
+        guard updated != old else { return }
+        if continuous {
+            if waveSequenceUndoBase == nil { waveSequenceUndoBase = (bank, old) }
+            library.banks[bank]?.waveSequences = updated
+        } else {
+            setWaveSequences(updated, bank: bank, actionName: actionName)
+        }
+    }
+
+    func finishWaveSequenceEdit(_ actionName: String) {
+        guard let base = waveSequenceUndoBase else { return }
+        waveSequenceUndoBase = nil
+        guard let current = library.banks[base.bank]?.waveSequences, current != base.data else { return }
+        registerWaveSequenceUndo(bank: base.bank, restoring: base.data, actionName: actionName)
+    }
+
+    private func setWaveSequences(_ new: WSWaveSequenceBank, bank: UInt8, actionName: String) {
+        guard let old = library.banks[bank]?.waveSequences, old != new else { return }
+        registerWaveSequenceUndo(bank: bank, restoring: old, actionName: actionName)
+        library.banks[bank]?.waveSequences = new
+    }
+
+    private func registerWaveSequenceUndo(bank: UInt8, restoring old: WSWaveSequenceBank, actionName: String) {
+        undoManager?.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated { model.setWaveSequences(old, bank: bank, actionName: actionName) }
+        }
+        undoManager?.setActionName(actionName)
+    }
+
+    /// Removes the selected steps of the wave sequence being edited. One step always stays.
+    func deleteSelectedSteps() {
+        guard let list = selection, list.kind == .waveSequence, let slot = selectedSlot, !selectedSteps.isEmpty,
+              isWritable(list.bank) else { return }
+        let doomed = selectedSteps
+        let first = doomed.min() ?? 0
+        editWaveSequence(bank: list.bank, slot: slot, "Delete Step") { sequence in
+            var kept = sequence.steps.enumerated().filter { !doomed.contains($0.offset) }.map(\.element)
+            if kept.isEmpty, let survivor = sequence.steps.first { kept = [survivor] }
+            // The loop keeps its ends on the same steps where they survive.
+            let loopStart = sequence.loopStart, loopEnd = sequence.loopEnd, startStep = sequence.startStep
+            sequence.loopStart = loopStart - doomed.filter { $0 < loopStart }.count
+            sequence.loopEnd = max(sequence.loopStart, loopEnd - doomed.filter { $0 <= loopEnd }.count)
+            sequence.startStep = startStep - doomed.filter { $0 < startStep }.count
+            sequence.steps = kept
+        }
+        let count = waveSequence(bank: list.bank, slot: slot)?.steps.count ?? 1
+        selectedSteps = [max(0, min(count - 1, first))]
+    }
+
+    /// Moves the step selection left or right in the wave sequence editor.
+    private func stepSelection(_ offset: Int) {
+        guard let list = selection, let slot = selectedSlot,
+              let count = waveSequence(bank: list.bank, slot: slot)?.steps.count, count > 0 else { return }
+        let current = offset > 0 ? (selectedSteps.max() ?? -1) : (selectedSteps.min() ?? count)
+        selectedSteps = [max(0, min(count - 1, current + offset))]
+    }
+
+    private var waveSequenceClipboard: [(name: String, sequence: WSWaveSequence)] = []
+
+    // MARK: Undoable record changes
+
+    private struct RecordWrite {
+        let ref: SlotRef
+        let raw: [UInt8]
+    }
+
+    private func raw(_ ref: SlotRef, in library: WSLibrary) -> [UInt8]? {
+        guard let data = library.banks[ref.list.bank] else { return nil }
+        switch ref.list.kind {
+        case .performance:
+            return data.performances.flatMap { $0.indices.contains(ref.slot) ? $0[ref.slot].raw : nil }
+        case .patch:
+            return data.patches.flatMap { $0.indices.contains(ref.slot) ? $0[ref.slot].raw : nil }
+        case .waveSequence:
+            return nil
+        }
+    }
+
+    /// Replaces whole records and registers the reverse with the undo manager.
+    /// Undo puts back only the records named here, so edits made elsewhere in
+    /// the meantime are kept.
+    private func write(_ writes: [RecordWrite], actionName: String) {
+        var updated = library
+        var previous = [RecordWrite]()
+        for item in writes {
+            guard let old = raw(item.ref, in: updated) else { continue }
+            previous.append(RecordWrite(ref: item.ref, raw: old))
+            switch item.ref.list.kind {
+            case .performance:
+                if let record = try? WSPerformance(raw: item.raw) {
+                    updated.banks[item.ref.list.bank]?.performances?[item.ref.slot] = record
+                }
+            case .patch:
+                if let record = try? WSPatch(raw: item.raw) {
+                    updated.banks[item.ref.list.bank]?.patches?[item.ref.slot] = record
+                }
+            case .waveSequence:
+                break
+            }
+        }
+        guard updated != library else { return }
+        let reverse = Array(previous.reversed())
+        undoManager?.registerUndo(withTarget: self) { model in
+            MainActor.assumeIsolated { model.write(reverse, actionName: actionName) }
+        }
+        undoManager?.setActionName(actionName)
+        library = updated
+    }
+
+    // MARK: Arranging
+
+    func isWritable(_ bank: UInt8) -> Bool {
+        banks.first { $0.wire == bank }?.writable ?? false
+    }
+
+    /// Only performances are rearranged by dragging: nothing points at a
+    /// performance, while performances point at patches by position, so moving
+    /// a patch would change every performance that uses it.
+    func canDrag(_ list: SlotList) -> Bool {
+        list.kind == .performance
+    }
+
+    func canDrop(_ source: SlotRef, on target: SlotRef) -> Bool {
+        source != target && source.list.kind == .performance && target.list.kind == .performance
+            && isWritable(target.list.bank)
+            && raw(source, in: library) != nil && raw(target, in: library) != nil
+    }
+
+    /// Finishes a drag. The two slots trade places; with Option held, or when
+    /// the source is in a read-only bank, the source is copied over the target.
+    func drop(_ source: SlotRef, on target: SlotRef, copy: Bool) {
+        guard canDrop(source, on: target),
+              let moving = raw(source, in: library), let resting = raw(target, in: library) else { return }
+        let copying = copy || !isWritable(source.list.bank)
+        let from = label(source), to = label(target)
+        if copying {
+            write([RecordWrite(ref: target, raw: moving)], actionName: "Copy Performance")
+            status = "Copied \(from) over \(to). Undo with ⌘Z."
+        } else {
+            write([RecordWrite(ref: target, raw: moving), RecordWrite(ref: source, raw: resting)], actionName: "Swap Performances")
+            status = "Swapped \(from) and \(to). Undo with ⌘Z."
+        }
+        show(target.list, slot: target.slot)
+    }
+
+    private func label(_ ref: SlotRef) -> String {
+        let name = names(ref.list).flatMap { $0.indices.contains(ref.slot) ? $0[ref.slot] : nil } ?? ""
+        return "\(WSBanks.name(wire: ref.list.bank)) \(String(format: "%02d", ref.slot)) “\(name)”"
+    }
+
+    func hasClipboard(for kind: WSKind) -> Bool {
+        kind == .waveSequence ? !waveSequenceClipboard.isEmpty : clipboard?.kind == kind
+    }
+
+    /// Wave sequences are copied as steps, not bytes: each bank keeps its
+    /// sequences in its own pool of steps.
+    private func pasteWaveSequences(into list: SlotList, at first: Int) {
+        guard var sequences = library.banks[list.bank]?.waveSequences else { return }
+        guard isWritable(list.bank) else {
+            status = "\(WSBanks.name(wire: list.bank)) cannot be changed. Paste into a RAM bank."
+            return
+        }
+        var pasted = 0
+        for (offset, item) in waveSequenceClipboard.enumerated() {
+            let slot = first + offset
+            guard slot < list.kind.slotsPerBank else { break }
+            do {
+                try sequences.setSequence(slot, item.sequence)
+            } catch {
+                alert = AlertMessage(title: "Not everything was pasted", text: error.localizedDescription)
+                break
+            }
+            sequences.setName(slot, item.name)
+            pasted += 1
+        }
+        setWaveSequences(sequences, bank: list.bank, actionName: "Paste Slots")
+        if pasted > 0 { selectedSlots = Set(first ..< first + pasted) }
+        status = "Pasted \(pasted) of \(waveSequenceClipboard.count) into \(describe(list))."
     }
 
     var canCopy: Bool {
-        guard let list = selection, list.kind != .waveSequence else { return false }
+        guard let list = selection else { return false }
         return !selectedSlots.isEmpty && library.has(list.kind, bank: list.bank)
     }
 
     var canPaste: Bool {
-        guard let list = selection, let clipboard, clipboard.kind == list.kind else { return false }
+        guard let list = selection, hasClipboard(for: list.kind) else { return false }
         return selectedSlots.count == 1 && library.has(list.kind, bank: list.bank)
     }
 
@@ -347,7 +691,9 @@ final class AppModel: ObservableObject {
         switch list.kind {
         case .performance: clipboard = (.performance, slots.compactMap { data.performances?[$0].raw })
         case .patch: clipboard = (.patch, slots.compactMap { data.patches?[$0].raw })
-        case .waveSequence: return
+        case .waveSequence:
+            guard let sequences = data.waveSequences else { return }
+            waveSequenceClipboard = slots.map { (sequences.names[$0], sequences.sequence($0)) }
         }
         status = "Copied \(slots.count) \(list.kind.singular)\(slots.count == 1 ? "" : "s")."
     }
@@ -355,21 +701,20 @@ final class AppModel: ObservableObject {
     /// Overwrites slots starting at the selected one. Anything that would run past
     /// the end of the bank is dropped.
     func pasteSlots() {
-        guard canPaste, let list = selection, let clipboard, let first = selectedSlots.first else { return }
-        var pasted = 0
+        guard canPaste, let list = selection, let first = selectedSlots.first else { return }
+        if list.kind == .waveSequence {
+            pasteWaveSequences(into: list, at: first)
+            return
+        }
+        guard let clipboard else { return }
+        var writes = [RecordWrite]()
         for (offset, raw) in clipboard.records.enumerated() {
             let slot = first + offset
             guard slot < list.kind.slotsPerBank else { break }
-            switch list.kind {
-            case .performance:
-                if let record = try? WSPerformance(raw: raw) { library.banks[list.bank]?.performances?[slot] = record }
-            case .patch:
-                if let record = try? WSPatch(raw: raw) { library.banks[list.bank]?.patches?[slot] = record }
-            case .waveSequence:
-                break
-            }
-            pasted += 1
+            writes.append(RecordWrite(ref: SlotRef(list: list, slot: slot), raw: raw))
         }
+        let pasted = writes.count
+        write(writes, actionName: "Paste Slots")
         selectedSlots = Set(first ..< first + pasted)
         status = "Pasted \(pasted) of \(clipboard.records.count) into \(describe(list))."
     }
@@ -381,7 +726,7 @@ final class AppModel: ObservableObject {
     /// Off at launch: nothing is sent unless the user asks for it.
     @Published var liveEdit = false {
         didSet {
-            if !liveEdit { livePending.removeAll(); liveOrder.removeAll(); liveTarget = nil }
+            if !liveEdit { livePending.removeAll(); liveOrder.removeAll(); liveTarget = nil; synthPerformance = nil }
         }
     }
 
@@ -447,6 +792,7 @@ final class AppModel: ObservableObject {
                         try midi.send(message)
                         try await Task.sleep(nanoseconds: 80_000_000)
                     }
+                    synthPerformance = target
                     status = "Live: the Wavestation is on \(label)."
                 } catch {
                     liveEdit = false

@@ -159,6 +159,19 @@ public struct WSPerformance: Equatable {
     public func partTranspose(_ part: Int) -> Int {
         Int(Int8(bitPattern: raw[Self.partBase + part * Self.partSize + 9]))
     }
+
+    /// A part's level, 0–99.
+    public func partLevel(_ part: Int) -> Int { Int(partByte(part, 2)) }
+
+    /// The lowest and highest key (MIDI note numbers) a part answers to.
+    public func partKeyZone(_ part: Int) -> (low: Int, high: Int) {
+        (Int(partByte(part, 5)), Int(partByte(part, 6)))
+    }
+
+    /// The lowest and highest velocity a part answers to.
+    public func partVelocityZone(_ part: Int) -> (low: Int, high: Int) {
+        (Int(partByte(part, 7)), Int(partByte(part, 8)))
+    }
 }
 
 // MARK: - Wave sequences
@@ -170,7 +183,7 @@ public struct WSWaveSequenceBank: Equatable {
     private static let nameBase = 32 * 16 + 501 * 16 // 8528
     private static let nameSize = 8
 
-    public private(set) var raw: [UInt8]
+    public internal(set) var raw: [UInt8]
 
     public init(raw: [UInt8]) throws {
         guard raw.count == Self.size else {
