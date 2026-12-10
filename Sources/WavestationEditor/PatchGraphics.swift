@@ -501,6 +501,10 @@ struct WaveSignature: View {
     let number: Int
     let level: Int
     let color: Color
+    /// How many cycles are drawn across the width.
+    var cycles: Double = 3
+    /// Small pictures are drawn as a plain line, without the halo or the axis.
+    var plain = false
 
     private enum Kind { case sine, triangle, square, pulse(Double), saw, made }
 
@@ -551,7 +555,7 @@ struct WaveSignature: View {
     private func draw(_ context: inout GraphicsContext, _ size: CGSize) {
         let middle: CGFloat = size.height / 2
         let scale: CGFloat = 0.2 + 0.8 * CGFloat(level) / 99
-        let reach: CGFloat = (size.height / 2 - 6) * scale
+        let reach: CGFloat = (size.height / 2 - (plain ? 2 : 6)) * scale
         let kind = kind, harmonics = harmonics
         let total: Double = harmonics.reduce(0) { $0 + $1.strength }
         var edges = false
@@ -560,15 +564,17 @@ struct WaveSignature: View {
         default: break
         }
 
-        var axis = Path()
-        axis.move(to: CGPoint(x: 0, y: middle))
-        axis.addLine(to: CGPoint(x: size.width, y: middle))
-        context.stroke(axis, with: .color(.white.opacity(0.12)), lineWidth: 1)
+        if !plain {
+            var axis = Path()
+            axis.move(to: CGPoint(x: 0, y: middle))
+            axis.addLine(to: CGPoint(x: size.width, y: middle))
+            context.stroke(axis, with: .color(.white.opacity(0.12)), lineWidth: 1)
+        }
 
         var path = Path()
         var x: CGFloat = 0
         while x <= size.width {
-            let turns = Double(x / size.width) * 3
+            let turns = Double(x / size.width) * cycles
             let y: CGFloat = middle - CGFloat(value(turns, kind, harmonics, total)) * reach
             if x == 0 {
                 path.move(to: CGPoint(x: x, y: y))
@@ -579,7 +585,11 @@ struct WaveSignature: View {
             }
             x += 1
         }
-        context.glow(path, color, lineWidth: 1.6)
+        if plain {
+            context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.2, lineCap: .round, lineJoin: .round))
+        } else {
+            context.glow(path, color, lineWidth: 1.6)
+        }
     }
 
     var body: some View {

@@ -1,11 +1,13 @@
 import SwiftUI
 import WavestationKit
 
-/// The wave sequence editor. The sequence is a row of blocks, one per step:
-/// a block's width is the step's duration, its filled height the level, the
-/// shaded wedge at its right the crossfade into the next step. Blocks are
-/// dragged to reorder them, waves are dragged in from the list at the right,
-/// and the bracket above the row is the loop.
+/// The wave sequence editor. The sequence is a row of blocks on a dark panel,
+/// one per step: a block's width is the step's duration, its filled height the
+/// level, the shaded wedge at its right the crossfade into the next step.
+/// Blocks are dragged to reorder them, waves are dragged in from the list at
+/// the right, and the bracket above the row is the loop. Below the row sit
+/// cards, as in the patch editor: the selected step, the loop, the start and
+/// the list of waves.
 struct WaveSequenceView: View {
     @EnvironmentObject private var model: AppModel
     let bank: UInt8
@@ -37,6 +39,11 @@ struct WaveSequenceView: View {
         static let inset: CGFloat = 8
     }
 
+    private static let stepsColor = WSParamGroup.wave.color
+    private static let loopColor = WSParamGroup.lfo1.color
+    private static let startColor = WSParamGroup.mixMod.color
+    private static let wavesColor = WSParamGroup.pan.color
+
     private var list: SlotList { SlotList(bank: bank, kind: .waveSequence) }
     private var sequence: WSWaveSequence? { model.waveSequence(bank: bank, slot: slot) }
     private var editable: Bool { model.isWritable(bank) }
@@ -48,15 +55,18 @@ struct WaveSequenceView: View {
                     header(sequence)
                     if !editable { readOnlyNote }
                     if let note = model.waveLiveNote(bank: bank, slot: slot) { liveNote(note) }
-                    GroupBox { timelineBox(sequence) }
+                    timelineCard(sequence)
                     HStack(alignment: .top, spacing: 12) {
-                        GroupBox(stepTitle(sequence)) { stepControls(sequence).disabled(!editable) }
-                            .frame(width: 340)
-                        GroupBox("Sequence") { sequenceControls(sequence).disabled(!editable) }
-                            .frame(width: 320)
+                        stepCard(sequence)
+                            .frame(width: 380)
+                        VStack(spacing: 12) {
+                            loopCard(sequence)
+                            startCard(sequence)
+                        }
+                        .frame(width: 350)
                         if editable {
-                            GroupBox("Waves") { palette(sequence) }
-                                .frame(minWidth: 240, maxWidth: 360)
+                            paletteCard(sequence)
+                                .frame(minWidth: 260, maxWidth: 400)
                         }
                     }
                 }
@@ -146,7 +156,8 @@ struct WaveSequenceView: View {
         .foregroundStyle(.secondary)
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.color(wire: bank).opacity(0.12)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.color(wire: bank).opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.color(wire: bank).opacity(0.35), lineWidth: 1))
     }
 
     /// Shown while Live is on: what the synth is doing with this sequence,
@@ -171,13 +182,14 @@ struct WaveSequenceView: View {
         .font(.callout)
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.green.opacity(0.12)))
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.green.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.green.opacity(0.4), lineWidth: 1))
     }
 
     // MARK: Header
 
     private func header(_ sequence: WSWaveSequence) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
+        HStack(alignment: .center, spacing: 10) {
             BankTag(wire: bank)
             Text("wave sequence \(String(format: "%02d", slot))")
                 .font(.caption)
@@ -192,8 +204,11 @@ struct WaveSequenceView: View {
                 }
                 .disabled(!editable)
                 .help("7 characters at most. Press Return to rename.")
-            Text("\(sequence.steps.count) step\(sequence.steps.count == 1 ? "" : "s") · total time \(sequence.totalTime)")
-                .foregroundStyle(.secondary)
+            fact("\(sequence.steps.count) step\(sequence.steps.count == 1 ? "" : "s")", "rectangle.split.3x1")
+            fact("total time \(sequence.totalTime)", "clock")
+            SequenceStrip(sequence: sequence)
+                .frame(width: 170, height: 22)
+                .help("The whole sequence at a glance: wider is longer, taller is louder")
             Spacer()
             poolMeter
             Button("Revert") {
@@ -205,20 +220,34 @@ struct WaveSequenceView: View {
         }
     }
 
+    /// A fact about the sequence, as a small tinted label.
+    private func fact(_ text: String, _ symbol: String) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.system(size: 11, weight: .medium))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .background(Capsule().fill(Self.stepsColor.opacity(0.15)))
+            .fixedSize()
+    }
+
     /// All 32 sequences of a bank share one pool of steps.
     @ViewBuilder private var poolMeter: some View {
         if let sequences = model.library.banks[bank]?.waveSequences {
             let free = sequences.freeStepCount
             let total = WSWaveSequenceBank.usableSteps
+            let color: Color = free < 20 ? .red : Self.stepsColor
             HStack(spacing: 6) {
-                ProgressView(value: Double(total - free), total: Double(total))
-                    .frame(width: 90)
-                    .tint(free < 20 ? .red : .accentColor)
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.primary.opacity(0.1))
+                    Capsule().fill(color).frame(width: 90 * CGFloat(total - free) / CGFloat(max(1, total)))
+                }
+                .frame(width: 90, height: 6)
                 Text("\(free) steps free in \(WSBanks.name(wire: bank))")
                     .font(.caption)
                     .foregroundStyle(free < 20 ? Color.red : Color.secondary)
             }
             .help("The 32 wave sequences of a bank share \(total) steps. \(total - free) are in use.")
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -250,34 +279,42 @@ struct WaveSequenceView: View {
         frame.origins.indices.filter { $0 != skipping && x > frame.origins[$0] + frame.widths[$0] / 2 }.count
     }
 
-    private func timelineBox(_ sequence: WSWaveSequence) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 10) {
-                Button { insert(wave: WSWaveNames.firstWaveNumber, at: sequence.steps.count, in: sequence) } label: {
-                    Label("Add Step", systemImage: "plus")
-                }
-                .help("Add a step at the end. Dragging a wave in from the list puts it wherever you drop it.")
-                Button {
-                    if let last = model.selectedSteps.max() { insertCopy(of: last, in: sequence) }
-                } label: {
-                    Label("Duplicate", systemImage: "plus.square.on.square")
-                }
-                .disabled(model.selectedSteps.isEmpty)
-                Button { model.deleteSelectedSteps() } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-                .disabled(model.selectedSteps.isEmpty || sequence.steps.count <= 1)
-                Text(editable ? "Drag a block to move it, its right edge to change its length, its top line to change its level." : "")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
+    private func timelineCard(_ sequence: WSWaveSequence) -> some View {
+        Card(color: Self.stepsColor, title: "Steps",
+             hint: editable ? "Drag a block to move it, its right edge to change its length, its top line to change its level."
+                 : "Shown as stored. Click a step to see its settings.") {
+            IconBadge(systemName: "rectangle.split.3x1.fill", color: Self.stepsColor)
+        } accessory: {
+            HStack(spacing: 6) {
                 Image(systemName: "minus.magnifyingglass").foregroundStyle(.secondary)
                 Slider(value: $zoom, in: 1 ... 14).frame(width: 130)
+                    .accessibilityLabel("Zoom")
                 Image(systemName: "plus.magnifyingglass").foregroundStyle(.secondary)
             }
             .controlSize(.small)
-            .disabled(!editable)
+        } content: {
+            HStack(spacing: 10) {
+                Group {
+                    Button { insert(wave: WSWaveNames.firstWaveNumber, at: sequence.steps.count, in: sequence) } label: {
+                        Label("Add Step", systemImage: "plus")
+                    }
+                    .help("Add a step at the end. Dragging a wave in from the list puts it wherever you drop it.")
+                    Button {
+                        if let last = model.selectedSteps.max() { insertCopy(of: last, in: sequence) }
+                    } label: {
+                        Label("Duplicate", systemImage: "plus.square.on.square")
+                    }
+                    .disabled(model.selectedSteps.isEmpty)
+                    Button { model.deleteSelectedSteps() } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                    .disabled(model.selectedSteps.isEmpty || sequence.steps.count <= 1)
+                }
+                .disabled(!editable)
+                Spacer(minLength: 8)
+                legend
+            }
+            .controlSize(.small)
 
             ScrollView(.horizontal) {
                 timeline(sequence)
@@ -288,9 +325,39 @@ struct WaveSequenceView: View {
                     .onAppear { geometry.visible = frame }
                     .onChange(of: frame) { geometry.visible = $0 }
             })
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color(nsColor: .textBackgroundColor).opacity(0.5)))
+            .background(Canvas { context, size in context.grid(size, columns: 16, rows: 4) })
+            .background(Theme.panel)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(Self.stepsColor.opacity(0.4), lineWidth: 1))
         }
-        .padding(4)
+    }
+
+    /// What the marks on the row of steps mean.
+    private var legend: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 4) {
+                Image(systemName: "play.fill").font(.system(size: 8)).foregroundStyle(.green)
+                Text("start")
+            }
+            HStack(spacing: 4) {
+                RoundedRectangle(cornerRadius: 2).fill(Self.loopColor).frame(width: 16, height: 6)
+                Text("loop")
+            }
+            HStack(spacing: 4) {
+                Path { path in
+                    path.move(to: CGPoint(x: 0, y: 9))
+                    path.addLine(to: CGPoint(x: 12, y: 0))
+                    path.addLine(to: CGPoint(x: 12, y: 9))
+                    path.closeSubpath()
+                }
+                .fill(Color.primary.opacity(0.45))
+                .frame(width: 12, height: 9)
+                Text("crossfade")
+            }
+        }
+        .font(.system(size: 10))
+        .foregroundStyle(.secondary)
+        .accessibilityHidden(true)
     }
 
     private func insertCopy(of index: Int, in sequence: WSWaveSequence) {
@@ -369,7 +436,7 @@ struct WaveSequenceView: View {
             Text("\(index + 1)")
                 .font(.caption2)
                 .monospacedDigit()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(model.selectedSteps.contains(index) ? 1 : 0.5))
         }
         .frame(maxWidth: .infinity)
     }
@@ -381,7 +448,8 @@ struct WaveSequenceView: View {
             ? frame.origins[others[target]] - Lane.gap / 2 - 1.5
             : (others.last.map { frame.origins[$0] + frame.widths[$0] } ?? Lane.inset) + Lane.gap / 2 - 1.5
         return RoundedRectangle(cornerRadius: 1.5)
-            .fill(Color.accentColor)
+            .fill(Color.white)
+            .shadow(color: .white.opacity(0.8), radius: 4)
             .frame(width: 3, height: Lane.blocks + 8)
             .offset(x: x, y: Lane.loop - 4)
             .zIndex(5)
@@ -446,18 +514,18 @@ struct WaveSequenceView: View {
         let left = frame.origins[start]
         let right = frame.origins[end] + frame.widths[end]
         let on = sequence.loopRepeats > 0
-        let color: Color = on ? .green : .secondary
+        let color: Color = on ? Self.loopColor : Color(white: 0.55)
         let label = !on ? "loop off"
             : (sequence.loopRepeats == WSWaveSequence.infiniteRepeats ? "loop ∞" : "loop ×\(sequence.loopRepeats)")
                 + (sequence.backAndForth ? "  ⇄" : "  →")
         return ZStack(alignment: .topLeading) {
             RoundedRectangle(cornerRadius: 4)
-                .fill(color.opacity(on ? 0.30 : 0.15))
+                .fill(color.opacity(on ? 0.38 : 0.18))
                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(color.opacity(0.8), lineWidth: 1))
                 .overlay(
                     Text(label)
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(on ? Color.primary : Color.secondary)
+                        .foregroundStyle(Color.white.opacity(on ? 1 : 0.6))
                         .lineLimit(1)
                         .fixedSize()
                         .opacity(right - left > 54 ? 1 : 0))
@@ -521,138 +589,202 @@ struct WaveSequenceView: View {
         }
     }
 
-    @ViewBuilder private func stepControls(_ sequence: WSWaveSequence) -> some View {
+    private func stepCard(_ sequence: WSWaveSequence) -> some View {
         let chosen = model.selectedSteps.filter { sequence.steps.indices.contains($0) }.sorted()
-        VStack(alignment: .leading, spacing: 6) {
-            if let first = chosen.first {
-                let step = sequence.steps[first]
-                HStack(spacing: 6) {
-                    Text("Wave").frame(width: StepNumberRow.labelWidth, alignment: .leading)
-                    Text("\(step.wave)").monospacedDigit().foregroundStyle(.secondary)
-                    Text(WSWaveNames.name(step.wave) ?? "Wave").lineLimit(1)
-                    Spacer(minLength: 0)
-                    Stepper("Wave", value: Binding(
-                        get: { step.wave },
-                        set: { wave in editSteps("Change Wave") { $0.wave = wave } }),
-                        in: WSWaveNames.firstWaveNumber ... WSWaveNames.firstWaveNumber + WSWaveNames.all.count - 1)
-                        .labelsHidden()
-                }
-                .help("Double-click a wave in the list at the right to use it for the selected steps.")
-                StepNumberRow(label: "Coarse tune", value: step.coarse, range: -24 ... 24, slider: -24 ... 24, signed: true,
-                              set: { value, moving in editSteps("Change Tuning", continuous: moving) { $0.coarse = value } },
-                              done: { model.finishWaveSequenceEdit("Change Tuning") })
-                StepNumberRow(label: "Fine tune", value: step.fine, range: -99 ... 99, slider: -99 ... 99, signed: true,
-                              set: { value, moving in editSteps("Change Tuning", continuous: moving) { $0.fine = value } },
-                              done: { model.finishWaveSequenceEdit("Change Tuning") })
-                StepNumberRow(label: "Level", value: step.level, range: 0 ... 99, slider: 0 ... 99,
-                              set: { value, moving in editSteps("Change Level", continuous: moving) { $0.level = value } },
-                              done: { model.finishWaveSequenceEdit("Change Level") })
-                StepNumberRow(label: "Duration", value: min(499, step.duration), range: 1 ... 499, slider: 1 ... 96,
-                              set: { value, moving in editSteps("Change Duration", continuous: moving) { $0.duration = value } },
-                              done: { model.finishWaveSequenceEdit("Change Duration") })
-                    .disabled(step.isGate)
-                StepNumberRow(label: "Crossfade", value: step.crossfade, range: 0 ... 998, slider: 0 ... 96,
-                              set: { value, moving in editSteps("Change Crossfade", continuous: moving) { $0.crossfade = value } },
-                              done: { model.finishWaveSequenceEdit("Change Crossfade") })
-                Toggle("Gate: hold this step for as long as the key is down", isOn: Binding(
-                    get: { step.isGate },
-                    set: { gate in editSteps("Change Duration") { $0.duration = gate ? WSWaveStep.gate : 24 } }))
-                    .toggleStyle(.checkbox)
-                if chosen.count > 1 {
-                    Text("Changes apply to all \(chosen.count) selected steps.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
+        let step = chosen.first.map { sequence.steps[$0] }
+        let color = step.map { StepBlock.color($0.wave) } ?? Self.stepsColor
+        return Card(color: color, title: stepTitle(sequence),
+                    hint: chosen.count > 1 ? "Changes apply to all \(chosen.count) selected steps."
+                        : "The wave this step plays, its tuning, level and timing") {
+            IconBadge(text: chosen.count == 1 ? "\(chosen[0] + 1)" : chosen.isEmpty ? "–" : "×\(chosen.count)", color: color)
+        } content: {
+            if let step {
+                stepSettings(step, color).disabled(!editable)
             } else {
                 Text("Click a step to change it.").foregroundStyle(.secondary)
             }
         }
-        .controlSize(.small)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 2)
     }
 
-    // MARK: Sequence controls
-
-    private func sequenceControls(_ sequence: WSWaveSequence) -> some View {
-        let count = sequence.steps.count
-        return VStack(alignment: .leading, spacing: 7) {
-            HStack(spacing: 6) {
-                Text("Loop").frame(width: StepNumberRow.labelWidth, alignment: .leading)
-                Text("step").foregroundStyle(.secondary)
-                stepper(sequence.loopStart + 1, 1 ... sequence.loopEnd + 1, "Move Loop") { $0.loopStart = $1 - 1 }
-                Text("to").foregroundStyle(.secondary)
-                stepper(sequence.loopEnd + 1, sequence.loopStart + 1 ... count, "Move Loop") { $0.loopEnd = $1 - 1 }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 6) {
-                Text("Repeats").frame(width: StepNumberRow.labelWidth, alignment: .leading)
-                Picker("Repeats", selection: Binding(
-                    get: { sequence.loopRepeats == 0 ? 0 : (sequence.loopRepeats == WSWaveSequence.infiniteRepeats ? 2 : 1) },
-                    set: { mode in edit("Change Loop") { $0.loopRepeats = [0, min(126, max(1, $0.loopRepeats == 127 ? 2 : $0.loopRepeats)), 127][mode] } })) {
-                    Text("Off").tag(0)
-                    Text("Count").tag(1)
-                    Text("Forever").tag(2)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                if (1 ... 126).contains(sequence.loopRepeats) {
-                    stepper(sequence.loopRepeats, 1 ... 126, "Change Loop") { $0.loopRepeats = $1 }
-                }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 6) {
-                Text("Direction").frame(width: StepNumberRow.labelWidth, alignment: .leading)
-                Picker("Direction", selection: Binding(
-                    get: { sequence.backAndForth },
-                    set: { value in edit("Change Loop") { $0.backAndForth = value } })) {
-                    Text("Forward").tag(false)
-                    Text("Back and forth").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
-                Spacer(minLength: 0)
-            }
-            Divider()
-            HStack(spacing: 6) {
-                Text("Start step").frame(width: StepNumberRow.labelWidth, alignment: .leading)
-                stepper(sequence.startStep + 1, 1 ... count, "Change Start Step") { $0.startStep = $1 - 1 }
-                Spacer(minLength: 0)
-            }
-            HStack(spacing: 6) {
-                Text("Start moved by").frame(width: StepNumberRow.labelWidth, alignment: .leading)
-                Picker("Source", selection: Binding(
-                    get: { min(sequence.modSource, WSPatchParams.sources.count - 1) },
-                    set: { source in edit("Change Modulation") { $0.modSource = source } })) {
-                    ForEach(Array(WSPatchParams.sources.enumerated()), id: \.offset) { index, name in
-                        Text(name).tag(index)
+    @ViewBuilder private func stepSettings(_ step: WSWaveStep, _ color: Color) -> some View {
+        HStack(spacing: 6) {
+            GraphPanel(color: color, height: 66) {
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text("WAVE \(step.wave)")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.5))
+                        Text(WSWaveNames.name(step.wave) ?? "Wave")
+                            .font(.system(size: 14, weight: .bold, design: .rounded))
+                            .foregroundStyle(color)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
                     }
+                    WaveSignature(number: step.wave, level: step.level, color: color)
                 }
-                .labelsHidden()
+                .padding(7)
             }
-            StepNumberRow(label: "Amount", value: sequence.modAmount, range: -127 ... 127, slider: -127 ... 127, signed: true,
-                          set: { value, moving in edit("Change Modulation", continuous: moving) { $0.modAmount = value } },
-                          done: { model.finishWaveSequenceEdit("Change Modulation") })
-            if sequence.modAmount != 0 {
-                Text("The synth keeps a position table for this modulation. It is left as stored, so after steps are moved or retimed the modulated start can land slightly off.")
-                    .font(.caption)
+            Stepper("Wave", value: Binding(
+                get: { step.wave },
+                set: { wave in editSteps("Change Wave") { $0.wave = wave } }),
+                in: WSWaveNames.firstWaveNumber ... WSWaveNames.firstWaveNumber + WSWaveNames.all.count - 1)
+                .labelsHidden()
+        }
+        .help("Step through the waves with the arrows, or double-click a wave in the list at the right to use it for the selected steps.")
+        VStack(alignment: .leading, spacing: 5) {
+            StepNumberRow(label: "Coarse tune", value: step.coarse, range: -24 ... 24, slider: -24 ... 24, signed: true, color: color,
+                          set: { value, moving in editSteps("Change Tuning", continuous: moving) { $0.coarse = value } },
+                          done: { model.finishWaveSequenceEdit("Change Tuning") })
+            StepNumberRow(label: "Fine tune", value: step.fine, range: -99 ... 99, slider: -99 ... 99, signed: true, color: color,
+                          set: { value, moving in editSteps("Change Tuning", continuous: moving) { $0.fine = value } },
+                          done: { model.finishWaveSequenceEdit("Change Tuning") })
+            StepNumberRow(label: "Level", value: step.level, range: 0 ... 99, slider: 0 ... 99, color: color,
+                          set: { value, moving in editSteps("Change Level", continuous: moving) { $0.level = value } },
+                          done: { model.finishWaveSequenceEdit("Change Level") })
+            StepNumberRow(label: "Duration", value: min(499, step.duration), range: 1 ... 499, slider: 1 ... 96, color: color,
+                          set: { value, moving in editSteps("Change Duration", continuous: moving) { $0.duration = value } },
+                          done: { model.finishWaveSequenceEdit("Change Duration") })
+                .disabled(step.isGate)
+            StepNumberRow(label: "Crossfade", value: step.crossfade, range: 0 ... 998, slider: 0 ... 96, color: color,
+                          set: { value, moving in editSteps("Change Crossfade", continuous: moving) { $0.crossfade = value } },
+                          done: { model.finishWaveSequenceEdit("Change Crossfade") })
+            HStack(spacing: 6) {
+                Text("Gate").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .frame(width: StepNumberRow.labelWidth, alignment: .leading)
+                Toggle("Gate: hold this step for as long as the key is down", isOn: Binding(
+                    get: { step.isGate },
+                    set: { gate in editSteps("Change Duration") { $0.duration = gate ? WSWaveStep.gate : 24 } }))
+                    .toggleStyle(.switch)
+                    .tint(color)
+                    .labelsHidden()
+                Text("hold this step for as long as the key is down")
+                    .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
             }
         }
         .controlSize(.small)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 2)
+    }
+
+    // MARK: Loop and start
+
+    private func loopSummary(_ sequence: WSWaveSequence) -> String {
+        guard sequence.loopRepeats > 0 else { return "Off: the sequence plays through once and stays on its last step" }
+        let times = sequence.loopRepeats == WSWaveSequence.infiniteRepeats ? "for as long as the note lasts" : "\(sequence.loopRepeats) more time\(sequence.loopRepeats == 1 ? "" : "s")"
+        return "Steps \(sequence.loopStart + 1) to \(sequence.loopEnd + 1) repeat \(times), \(sequence.backAndForth ? "back and forth" : "forwards")"
+    }
+
+    private func rowLabel(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 11.5))
+            .foregroundStyle(.secondary)
+            .frame(width: StepNumberRow.labelWidth, alignment: .leading)
+    }
+
+    private func loopCard(_ sequence: WSWaveSequence) -> some View {
+        let count = sequence.steps.count
+        return Card(color: Self.loopColor, title: "Loop", hint: loopSummary(sequence)) {
+            IconBadge(systemName: "repeat", color: Self.loopColor)
+        } content: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    rowLabel("Steps")
+                    Text("from").foregroundStyle(.secondary)
+                    stepper(sequence.loopStart + 1, 1 ... sequence.loopEnd + 1, "Move Loop") { $0.loopStart = $1 - 1 }
+                    Text("to").foregroundStyle(.secondary)
+                    stepper(sequence.loopEnd + 1, sequence.loopStart + 1 ... count, "Move Loop") { $0.loopEnd = $1 - 1 }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 6) {
+                    rowLabel("Repeats")
+                    Picker("Repeats", selection: Binding(
+                        get: { sequence.loopRepeats == 0 ? 0 : (sequence.loopRepeats == WSWaveSequence.infiniteRepeats ? 2 : 1) },
+                        set: { mode in edit("Change Loop") { $0.loopRepeats = [0, min(126, max(1, $0.loopRepeats == 127 ? 2 : $0.loopRepeats)), 127][mode] } })) {
+                        Text("Off").tag(0)
+                        Text("Count").tag(1)
+                        Text("Forever").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    if (1 ... 126).contains(sequence.loopRepeats) {
+                        stepper(sequence.loopRepeats, 1 ... 126, "Change Loop") { $0.loopRepeats = $1 }
+                    }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 6) {
+                    rowLabel("Direction")
+                    Picker("Direction", selection: Binding(
+                        get: { sequence.backAndForth },
+                        set: { value in edit("Change Loop") { $0.backAndForth = value } })) {
+                        Text("Forward").tag(false)
+                        Text("Back and forth").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    Spacer(minLength: 0)
+                }
+            }
+            .controlSize(.small)
+            .disabled(!editable)
+        }
+    }
+
+    private func startCard(_ sequence: WSWaveSequence) -> some View {
+        let source = min(sequence.modSource, WSPatchParams.sources.count - 1)
+        return Card(color: Self.startColor, title: "Start", hint: "The step a note begins on, and what can move it") {
+            IconBadge(systemName: "play.fill", color: Self.startColor)
+        } content: {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(spacing: 6) {
+                    rowLabel("Start step")
+                    stepper(sequence.startStep + 1, 1 ... sequence.steps.count, "Change Start Step") { $0.startStep = $1 - 1 }
+                    Spacer(minLength: 0)
+                }
+                HStack(spacing: 6) {
+                    rowLabel("Moved by")
+                    Menu {
+                        ForEach(Array(WSPatchParams.sources.enumerated()), id: \.offset) { index, name in
+                            Button { edit("Change Modulation") { $0.modSource = index } } label: {
+                                if index == source { Label(name, systemImage: "checkmark") } else { Text(name) }
+                            }
+                        }
+                    } label: {
+                        Label(WSPatchParams.sources[source], systemImage: ModSlotRow.icons[source])
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 5)
+                        .fill((sequence.modAmount != 0 ? Self.startColor : Color.secondary).opacity(0.16)))
+                    .help("What moves the start step. It does nothing while the amount is 0.")
+                    .accessibilityLabel("Start moved by")
+                    Spacer(minLength: 0)
+                }
+                StepNumberRow(label: "Amount", value: sequence.modAmount, range: -127 ... 127, slider: -127 ... 127, signed: true,
+                              color: Self.startColor,
+                              set: { value, moving in edit("Change Modulation", continuous: moving) { $0.modAmount = value } },
+                              done: { model.finishWaveSequenceEdit("Change Modulation") })
+                if sequence.modAmount != 0 {
+                    Text("The synth keeps a position table for this modulation. It is left as stored, so after steps are moved or retimed the modulated start can land slightly off.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .controlSize(.small)
+            .disabled(!editable)
+        }
     }
 
     private func stepper(_ value: Int, _ range: ClosedRange<Int>, _ name: String,
                          _ apply: @escaping (inout WSWaveSequence, Int) -> Void) -> some View {
         HStack(spacing: 3) {
-            Text("\(value)").monospacedDigit().frame(minWidth: 22, alignment: .trailing)
+            Text("\(value)").font(.system(size: 12, weight: .semibold)).monospacedDigit().frame(minWidth: 22, alignment: .trailing)
             Stepper(name, value: Binding(get: { value }, set: { new in edit(name) { apply(&$0, new) } }), in: range)
                 .labelsHidden()
         }
@@ -667,22 +799,26 @@ struct WaveSequenceView: View {
         return all.filter { "\($0) \(WSWaveNames.name($0) ?? "")".localizedCaseInsensitiveContains(query) }
     }
 
-    private func palette(_ sequence: WSWaveSequence) -> some View {
+    private func paletteCard(_ sequence: WSWaveSequence) -> some View {
         let used = Set(sequence.steps.map(\.wave))
-        return VStack(alignment: .leading, spacing: 6) {
+        return Card(color: Self.wavesColor, title: "Waves",
+                    hint: "Drag a wave onto the row of steps to add it there. Double-click to use it for the selected steps.") {
+            IconBadge(systemName: "waveform", color: Self.wavesColor)
+        } content: {
             HStack(spacing: 5) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search waves", text: $waveSearch).textFieldStyle(.plain)
                 if !waveSearch.isEmpty {
                     Button { waveSearch = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
                         .buttonStyle(.plain)
+                        .accessibilityLabel("Clear search")
                 }
             }
-            .padding(.horizontal, 7)
-            .padding(.vertical, 4)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.06)))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
             ScrollView {
-                LazyVStack(spacing: 1) {
+                LazyVStack(spacing: 2) {
                     ForEach(waveMatches, id: \.self) { wave in
                         WaveRow(wave: wave, used: used.contains(wave))
                             .gesture(waveDragGesture(wave, sequence))
@@ -692,15 +828,8 @@ struct WaveSequenceView: View {
                     }
                 }
             }
-            .frame(height: 232)
-            Text("Drag a wave onto the row of steps to add it there. Double-click to use it for the selected steps.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .frame(height: 262)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
-        .padding(.horizontal, 2)
     }
 
     private func waveDragGesture(_ wave: Int, _ sequence: WSWaveSequence) -> some Gesture {
@@ -721,13 +850,14 @@ struct WaveSequenceView: View {
     @ViewBuilder private var waveGhost: some View {
         if let waveDrag {
             HStack(spacing: 6) {
-                Text("\(waveDrag.wave)").monospacedDigit().foregroundStyle(.secondary)
-                Text(WSWaveNames.name(waveDrag.wave) ?? "Wave")
+                Text("\(waveDrag.wave)").monospacedDigit().foregroundStyle(.white.opacity(0.6))
+                Text(WSWaveNames.name(waveDrag.wave) ?? "Wave").foregroundStyle(.white)
             }
+            .font(.system(size: 12, weight: .semibold))
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 7).fill(.regularMaterial))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.accentColor, lineWidth: 1.5))
+            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.panel))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(StepBlock.color(waveDrag.wave), lineWidth: 1.5))
             .shadow(radius: 6, y: 2)
             .fixedSize()
             .position(x: waveDrag.location.x + 14, y: waveDrag.location.y - 18)
@@ -745,8 +875,9 @@ final class TimelineGeometry {
 
 // MARK: - Pieces
 
-/// One step: filled to its level in a colour that belongs to its wave, with
-/// the crossfade shaded at the right.
+/// One step, drawn for the dark panel: filled to its level in a colour that
+/// belongs to its wave, with a picture of the wave on the fill and the
+/// crossfade shaded at the right.
 struct StepBlock: View {
     let step: WSWaveStep
     let zoom: CGFloat
@@ -761,15 +892,26 @@ struct StepBlock: View {
         GeometryReader { proxy in
             let size = proxy.size
             let top = size.height * (1 - CGFloat(step.level) / 99)
+            let filled = max(2, size.height - top)
             let fade = min(size.width, CGFloat(step.crossfade) * zoom)
             let color = Self.color(step.wave)
             ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.07))
+                RoundedRectangle(cornerRadius: 6).fill(Color.white.opacity(selected ? 0.12 : 0.06))
                 Path { path in
-                    path.addRoundedRect(in: CGRect(x: 0, y: top, width: size.width, height: max(2, size.height - top)),
+                    path.addRoundedRect(in: CGRect(x: 0, y: top, width: size.width, height: filled),
                                         cornerSize: CGSize(width: 4, height: 4))
                 }
-                .fill(color.opacity(0.85))
+                .fill(LinearGradient(colors: [color.opacity(0.95), color.opacity(0.5)], startPoint: .top, endPoint: .bottom))
+                // The wave's picture rides along the bottom of the fill.
+                // Narrow blocks keep their bottom edge for the tuning.
+                let foot: CGFloat = size.width >= 84 ? 4 : 20
+                if filled > 34 + foot, size.width > 18 {
+                    WaveSignature(number: step.wave, level: 99, color: .white.opacity(0.55),
+                                  cycles: max(1, Double(size.width / 44).rounded()), plain: true)
+                        .frame(width: size.width, height: 28)
+                        .offset(y: size.height - 28 - foot)
+                        .allowsHitTesting(false)
+                }
                 if fade > 1 {
                     Path { path in
                         path.move(to: CGPoint(x: size.width - fade, y: size.height))
@@ -777,19 +919,23 @@ struct StepBlock: View {
                         path.addLine(to: CGPoint(x: size.width, y: size.height))
                         path.closeSubpath()
                     }
-                    .fill(Color.black.opacity(0.30))
+                    .fill(Color.black.opacity(0.35))
                 }
                 Rectangle()
-                    .fill(Color.primary.opacity(0.55))
+                    .fill(Color.white.opacity(0.9))
                     .frame(width: size.width, height: 1.5)
                     .offset(y: top - 0.75)
                 label(size)
             }
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .overlay(RoundedRectangle(cornerRadius: 5).stroke(selected ? Color.accentColor : Color.primary.opacity(0.15),
-                                                               lineWidth: selected ? 2.5 : 1))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.white : Color.white.opacity(0.14),
+                                                               lineWidth: selected ? 2 : 1))
+            .shadow(color: selected ? color.opacity(0.9) : .clear, radius: 6)
         }
         .contentShape(Rectangle())
+        .accessibilityElement()
+        .accessibilityLabel("\(name), \(step.isGate ? "gate" : "duration \(step.duration)"), level \(step.level)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var name: String { WSWaveNames.name(step.wave) ?? "Wave \(step.wave)" }
@@ -798,10 +944,12 @@ struct StepBlock: View {
     @ViewBuilder private func label(_ size: CGSize) -> some View {
         if size.width >= 84 {
             VStack(alignment: .leading, spacing: 1) {
-                Text(name).font(.caption.weight(.medium)).lineLimit(1)
-                Text(step.isGate ? "gate" : "\(step.duration)").font(.caption2).foregroundStyle(.secondary)
-                if let tuning { Text(tuning).font(.caption2).foregroundStyle(.secondary) }
+                Text(name).font(.system(size: 11, weight: .semibold)).lineLimit(1)
+                Text(step.isGate ? "gate: held with the key" : "\(step.duration)").font(.caption2).opacity(0.75)
+                if let tuning { Text(tuning).font(.caption2).opacity(0.75) }
             }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 1.5, y: 0.5)
             .padding(5)
             .frame(width: size.width, alignment: .leading)
         } else {
@@ -809,58 +957,70 @@ struct StepBlock: View {
             let length = size.height - (tuning == nil ? 10 : 26)
             VStack(spacing: 0) {
                 Text(name)
-                    .font(.caption)
+                    .font(.system(size: 11, weight: .medium))
                     .lineLimit(1)
                     .frame(width: length, alignment: .trailing)
                     .rotationEffect(.degrees(-90))
                     .frame(width: size.width, height: length)
                 if let tuning {
                     Text(tuning)
-                        .font(.system(size: 9))
+                        .font(.system(size: 9, weight: .medium))
                         .lineLimit(1)
                         .minimumScaleFactor(0.7)
                         .frame(width: size.width, height: 14)
                 }
             }
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.6), radius: 1.5, y: 0.5)
             .padding(.top, 4)
         }
     }
 }
 
+/// A wave in the list: a small picture of it in its colour, its number and name.
 struct WaveRow: View {
     let wave: Int
     let used: Bool
     @State private var hovering = false
 
     var body: some View {
+        let color = StepBlock.color(wave)
         HStack(spacing: 7) {
-            RoundedRectangle(cornerRadius: 2)
-                .fill(StepBlock.color(wave).opacity(used ? 1 : 0.35))
-                .frame(width: 9, height: 9)
+            WaveSignature(number: wave, level: 99, color: color, cycles: 2, plain: true)
+                .frame(width: 34, height: 15)
+                .background(RoundedRectangle(cornerRadius: 3).fill(Theme.panel))
             Text("\(wave)").monospacedDigit().foregroundStyle(.secondary).frame(width: 30, alignment: .trailing)
             Text(WSWaveNames.name(wave) ?? "Wave").lineLimit(1)
             Spacer(minLength: 0)
-            if used { Image(systemName: "checkmark").font(.caption2).foregroundStyle(.secondary) }
+            if used {
+                Text("in use")
+                    .font(.system(size: 9, weight: .semibold))
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(color.opacity(0.35)))
+            }
         }
+        .font(.system(size: 12))
         .padding(.horizontal, 6)
-        .frame(height: 22)
-        .background(RoundedRectangle(cornerRadius: 4).fill(Color.primary.opacity(hovering ? 0.10 : 0.03)))
+        .frame(height: 23)
+        .background(RoundedRectangle(cornerRadius: 5).fill(hovering ? color.opacity(0.22) : Color.primary.opacity(0.03)))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .help(used ? "Used in this wave sequence" : "")
     }
 }
 
-/// A labelled number with a slider, a field for typing it and a stepper.
-/// `moving` is true while the slider is being dragged.
+/// A labelled number with a bar to drag, a field for typing it and a stepper.
+/// `moving` is true while the bar is being dragged.
 struct StepNumberRow: View {
-    static let labelWidth: CGFloat = 96
+    static let labelWidth: CGFloat = 84
     let label: String
     let value: Int
     let range: ClosedRange<Int>
-    /// The slider can cover less than the full range, for values that are usually small.
+    /// The bar can cover less than the full range, for values that are usually small.
     let slider: ClosedRange<Int>
     var signed = false
+    var color = Color.accentColor
     let set: (Int, Bool) -> Void
     let done: () -> Void
     @State private var text = ""
@@ -868,10 +1028,13 @@ struct StepNumberRow: View {
     var body: some View {
         let upper = max(slider.upperBound, min(range.upperBound, value))
         HStack(spacing: 6) {
-            Text(label).frame(width: Self.labelWidth, alignment: .leading).lineLimit(1)
-            Slider(value: Binding(get: { Double(value) }, set: { set(clamp(Int($0.rounded())), true) }),
-                   in: Double(slider.lowerBound) ... Double(upper),
-                   onEditingChanged: { editing in if !editing { done() } })
+            Text(label)
+                .font(.system(size: 11.5))
+                .foregroundStyle(.secondary)
+                .frame(width: Self.labelWidth, alignment: .leading)
+                .lineLimit(1)
+            BarSlider(value: Binding(get: { value }, set: { set(clamp($0), true) }),
+                      range: slider.lowerBound ... upper, color: color, text: "", label: label, onEnded: done)
             TextField("", text: $text)
                 .textFieldStyle(.roundedBorder)
                 .multilineTextAlignment(.trailing)
@@ -881,6 +1044,7 @@ struct StepNumberRow: View {
                     if let typed { set(typed, false) }
                     text = shown(typed ?? value)
                 }
+                .accessibilityLabel(label)
             Stepper(label, value: Binding(get: { value }, set: { set(clamp($0), false) }), in: range)
                 .labelsHidden()
         }

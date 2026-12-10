@@ -93,9 +93,16 @@ undo, search, keyboard stepping and the editor pages have.
 ## Wave sequence editor
 
 Pick Wave Sequences in the Browser and open one (double-click, Return or the
-Edit button). The sequence is a row of blocks, one per step: the width is the
-step's duration, the filled height its level, the shaded wedge at the right
-its crossfade into the next step. The same wave always has the same colour.
+Edit button). The screen follows the patch editor: a Steps card on top, then
+cards for the selected step, the loop, the start and the list of waves, each
+with its own colour and icon.
+
+The sequence is a row of blocks on a dark panel, one per step: the width is
+the step's duration, the filled height its level, the shaded wedge at the
+right its crossfade into the next step. The same wave always has the same
+colour, and each block carries a small picture of its wave (a real shape for
+the plain waves, a fixed squiggle per wave for the rest). The strip beside the
+name shows the whole sequence at a glance.
 
 - **Arrange.** Drag a block left or right to move it. Drag its right edge to
   change the duration, the top line of its fill to change the level. Delete
@@ -106,12 +113,16 @@ its crossfade into the next step. The same wave always has the same colour.
   search field. Drag a wave onto the row to add a step where you drop it, or
   double-click it to give its wave to the selected steps. A new step takes
   its timing from the step before it.
-- **Loop.** The green bracket above the row is the loop; drag its ends. Repeats
-  (off, a count, forever), direction, the start step and the start
-  modulation are in the Sequence box. A right-click on a step sets the loop
-  ends or the start step there.
-- **Step box.** Wave, coarse and fine tune, level, duration, crossfade, and
-  Gate (the step holds for as long as the key is down).
+- **Loop and Start cards.** The green bracket above the row is the loop; drag
+  its ends. Repeats (off, a count, forever) and direction are on the Loop
+  card, whose top line says in words what the loop does. The start step and
+  the start modulation are on the Start card. A right-click on a step sets
+  the loop ends or the start step there.
+- **Step card.** It takes the colour of the selected step's wave and shows the
+  wave's picture and name. Coarse and fine tune, level, duration and crossfade
+  are bars to drag (Option-drag for fine steps), each with a field for typing
+  the number and a stepper; Gate is a switch (the step holds for as long as
+  the key is down).
 - The 32 wave sequences of a bank share 500 steps; the meter at the top right
   shows how many are free, and a change that would not fit is refused.
 - Every change can be undone (⌘Z); Revert restores the sequence as it was when
@@ -277,8 +288,9 @@ share a row; the source is greyed while its amount is 0.
 
 `WS_SNAPSHOT=FOLDER` makes the app draw the patch editor's pages into PNG files
 in that folder and quit without opening a window (`WS_SNAPSHOT_PATCH=BANK:SLOT`
-and `WS_SNAPSHOT_SIZE=1360x760` choose the patch and the size). It sends
-nothing to the synth and only reads the library.
+and `WS_SNAPSHOT_SIZE=1360x760` choose the patch and the size;
+`WS_SNAPSHOT_SEQUENCE=BANK:SLOT` draws the wave sequence editor instead). It
+sends nothing to the synth and only reads the library.
 
 - **Live** makes the synth follow the editor. Switching it on points part 1 of
   the performance selected on the synth at the patch's slot, sends the

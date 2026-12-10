@@ -42,6 +42,8 @@ struct BarSlider: View {
     let color: Color
     let text: String
     var label = ""
+    /// Called when a click or drag on the bar is over.
+    var onEnded: (() -> Void)?
 
     @State private var fineFrom: Int?
 
@@ -87,7 +89,10 @@ struct BarSlider: View {
                         set(range.lowerBound + Int((drag.location.x / max(1, width) * span).rounded()))
                     }
                 }
-                .onEnded { _ in fineFrom = nil })
+                .onEnded { _ in
+                    fineFrom = nil
+                    onEnded?()
+                })
         }
         .frame(height: 18)
         .frame(minWidth: 44)

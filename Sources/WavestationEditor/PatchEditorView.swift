@@ -329,26 +329,13 @@ struct SectionCard<Accessory: View, Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                SectionBadge(group: group)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(title ?? group.title).font(.system(size: 13, weight: .bold))
-                    Text(hint ?? group.hint).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
-                }
-                Spacer(minLength: 4)
-                accessory
-            }
+        Card(color: group.color, title: title ?? group.title, hint: hint ?? group.hint, flashed: flashed) {
+            SectionBadge(group: group)
+        } accessory: {
+            accessory
+        } content: {
             content
         }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .overlay(RoundedRectangle(cornerRadius: 12).fill(group.color.opacity(flashed ? 0.16 : 0.05)))
-                .shadow(color: .black.opacity(0.1), radius: 2.5, y: 1)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(group.color.opacity(flashed ? 1 : 0.35), lineWidth: flashed ? 2 : 1))
     }
 }
 

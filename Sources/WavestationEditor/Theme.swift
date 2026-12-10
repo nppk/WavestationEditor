@@ -195,3 +195,70 @@ struct SectionBadge: View {
             .accessibilityHidden(true)
     }
 }
+
+/// A stock symbol, or a short piece of text, on a rounded tile of a colour.
+struct IconBadge: View {
+    var systemName: String?
+    var text: String?
+    let color: Color
+    var size: CGFloat = 26
+
+    var body: some View {
+        Group {
+            if let systemName {
+                Image(systemName: systemName).font(.system(size: size * 0.48, weight: .semibold))
+            } else {
+                Text(text ?? "").font(.system(size: size * 0.5, weight: .heavy, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: size, height: size)
+        .background(
+            RoundedRectangle(cornerRadius: size * 0.28)
+                .fill(LinearGradient(colors: [color, color.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+        )
+        .accessibilityHidden(true)
+    }
+}
+
+/// The card the editors are built from: a badge, a title and a line of
+/// explanation in the card's colour, then whatever the card holds.
+struct Card<Badge: View, Accessory: View, Content: View>: View {
+    let color: Color
+    let title: String
+    let hint: String
+    var flashed = false
+    @ViewBuilder var badge: Badge
+    @ViewBuilder var accessory: Accessory
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                badge
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title).font(.system(size: 13, weight: .bold))
+                    Text(hint).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer(minLength: 4)
+                accessory
+            }
+            content
+        }
+        .padding(10)
+        .background(
+            RoundedRectangle(cornerRadius: 12)
+                .fill(Color(nsColor: .controlBackgroundColor))
+                .overlay(RoundedRectangle(cornerRadius: 12).fill(color.opacity(flashed ? 0.16 : 0.05)))
+                .shadow(color: .black.opacity(0.1), radius: 2.5, y: 1)
+        )
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(flashed ? 1 : 0.35), lineWidth: flashed ? 2 : 1))
+    }
+}
+
+extension Card where Accessory == EmptyView {
+    init(color: Color, title: String, hint: String, flashed: Bool = false,
+         @ViewBuilder badge: () -> Badge, @ViewBuilder content: () -> Content) {
+        self.init(color: color, title: title, hint: hint, flashed: flashed, badge: badge, accessory: { EmptyView() }, content: content)
+    }
+}

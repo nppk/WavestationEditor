@@ -457,6 +457,8 @@ final class AppModel: ObservableObject {
     }
 
     private func scheduleSave() {
+        // Drawing pictures of the editor (WS_SNAPSHOT) leaves the library file alone.
+        guard ProcessInfo.processInfo.environment["WS_SNAPSHOT"] == nil else { return }
         saveWork?.cancel()
         let snapshot = library
         let url = libraryURL
