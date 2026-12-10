@@ -604,6 +604,7 @@ func selftest() {
 
     patchParameterChecks()
     wavePlaybackChecks()
+    partSettingChecks()
 
     print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")
     exit(failures == 0 ? 0 : 1)
@@ -611,6 +612,22 @@ func selftest() {
 
 /// The patch parameter catalogue: every parameter reads back what was written,
 /// and writing one leaves every other parameter alone.
+/// The settings of a performance's part that are only shown.
+func partSettingChecks() {
+    var raw = demoPerformance(3).raw
+    let at = 37 + 2 * 18
+    raw[at + 4] = 0x38 // both play modes, unison re-trigger, low note
+    raw[at + 10] = UInt8(bitPattern: -7)
+    raw[at + 16] = 0x01
+    raw[at + 17] = 0xF4
+    let performance = try? WSPerformance(raw: raw)
+    check(performance?.partDetune(2) == -7, "part detune is read as signed cents")
+    check(performance?.partDelay(2) == 500, "part delay is read as milliseconds")
+    check(performance?.partKeyAssign(2) == .unisonRetrigger, "part key assign is read from the mode byte")
+    raw[at + 4] = 0x34
+    check((try? WSPerformance(raw: raw))?.partKeyAssign(2) == .polyphonic, "a polyphonic part is read as one")
+}
+
 /// Where a wave sequence is after some time, followed through its loop.
 func wavePlaybackChecks() {
     func at(_ sequence: WSWaveSequence, _ time: Double, released: Double? = nil) -> WSWavePlayback {

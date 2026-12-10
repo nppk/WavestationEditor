@@ -150,7 +150,8 @@ public struct WSPerformance: Equatable {
 
     public var usedParts: [WSPart] { parts.filter(\.isUsed) }
 
-    /// One raw byte of a part (0 bank, 1 patch, 2 level, 5 low key, 6 high key, 9 transpose).
+    /// One raw byte of a part (0 bank, 1 patch, 2 level, 4 mode, 5 low key, 6 high key,
+    /// 7 low velocity, 8 high velocity, 9 transpose, 10 detune, 16 and 17 delay).
     public func partByte(_ part: Int, _ offset: Int) -> UInt8 {
         raw[Self.partBase + part * Self.partSize + offset]
     }
@@ -171,6 +172,31 @@ public struct WSPerformance: Equatable {
     /// The lowest and highest velocity a part answers to.
     public func partVelocityZone(_ part: Int) -> (low: Int, high: Int) {
         (Int(partByte(part, 7)), Int(partByte(part, 8)))
+    }
+
+    /// A part's detune in cents.
+    public func partDetune(_ part: Int) -> Int {
+        Int(Int8(bitPattern: partByte(part, 10)))
+    }
+
+    /// How long a part waits after the key goes down, in milliseconds.
+    public func partDelay(_ part: Int) -> Int {
+        Int(partByte(part, 16)) << 8 | Int(partByte(part, 17))
+    }
+
+    /// How a part's voices are given out.
+    public enum KeyAssign: Equatable {
+        case polyphonic, unisonRetrigger, unisonLegato, unknown
+    }
+
+    /// Bits 2 and 3 of a part's mode byte.
+    public func partKeyAssign(_ part: Int) -> KeyAssign {
+        switch (partByte(part, 4) >> 2) & 3 {
+        case 1: return .polyphonic
+        case 2: return .unisonRetrigger
+        case 3: return .unisonLegato
+        default: return .unknown
+        }
     }
 
     /// A part that is not in use, as the factory performances store one.

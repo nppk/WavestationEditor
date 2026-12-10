@@ -33,6 +33,16 @@ enum Theme {
         Color(red: 0.64, green: 0.53, blue: 0.96), // D
     ]
 
+    /// One colour per part of a performance, used wherever that part shows:
+    /// its row, its bars in the zone pictures and its card.
+    static let partColors: [Color] = [0.99, 0.08, 0.155, 0.35, 0.48, 0.59, 0.74, 0.87].map {
+        Color(hue: $0, saturation: 0.60, brightness: 0.95)
+    }
+
+    static func partColor(_ part: Int) -> Color {
+        partColors.indices.contains(part) ? partColors[part] : .gray
+    }
+
     static func waveColor(_ wave: Int) -> Color {
         waveColors.indices.contains(wave) ? waveColors[wave] : .gray
     }

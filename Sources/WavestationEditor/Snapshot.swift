@@ -10,7 +10,8 @@ import WavestationKit
 ///
 /// WS_SNAPSHOT_PATCH is a wire bank and a slot; without it the first patch in
 /// the library is used. WS_SNAPSHOT_SEQUENCE (also bank:slot) draws the wave
-/// sequence editor instead, and WS_SNAPSHOT_PLAY (seconds) shows it that far
+/// sequence editor instead, WS_SNAPSHOT_PERFORMANCE (bank:slot) the
+/// performance screen, and WS_SNAPSHOT_PLAY (seconds) shows it that far
 /// into playing. WS_SNAPSHOT_SIZE (say 1100x700) sets the page size.
 @MainActor
 enum Snapshot {
@@ -36,6 +37,19 @@ enum Snapshot {
                 draw(WaveSequenceView(bank: bank, slot: slot, previewPlayAt: environment["WS_SNAPSHOT_PLAY"].flatMap(Double.init))
                     .environmentObject(model), size: size, dark: dark,
                      to: "\(folder)/sequence-\(dark ? "dark" : "light").png")
+            }
+            exit(0)
+        }
+
+        if let parts = environment["WS_SNAPSHOT_PERFORMANCE"]?.split(separator: ":"), parts.count == 2,
+           let bank = UInt8(parts[0]), let slot = Int(parts[1]) {
+            guard let all = model.library.banks[bank]?.performances, all.indices.contains(slot) else {
+                FileHandle.standardError.write(Data("No performance at bank \(bank) slot \(slot) in the library.\n".utf8))
+                exit(1)
+            }
+            for dark in [false, true] {
+                draw(PerformanceView(bank: bank, slot: slot).environmentObject(model), size: size, dark: dark,
+                     to: "\(folder)/performance-\(dark ? "dark" : "light").png")
             }
             exit(0)
         }

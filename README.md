@@ -60,10 +60,21 @@ the top, bank buttons, and a whole bank in view at once.
   - The search field looks through every loaded bank at once.
   - The panel at the right shows the selected slot: a performance's parts, a
     patch's oscillators and the performances that use it, raw bytes.
-- **Edit** (⌘2). A performance shows its eight parts with bank, patch, level,
-  transpose and key range, and a picture of the key zones and velocity zones.
-  Part settings are shown, not yet editable. A patch opens in the patch editor
-  below.
+- **Edit** (⌘2). A performance is laid out as cards, like the patch editor.
+  Every part has its own colour, used wherever that part shows.
+  - **Parts.** The eight parts, each with its bank, patch, the waves its
+    patch plays (dots lettered A to D), its level as a bar, its transpose and
+    its key range as a stretch of a bar. Click a part to pick it; double-click
+    it, or press Edit Patch, to open its patch in the patch editor below.
+  - **Part card.** The picked part in its colour: the patch's name and, for
+    each of its waves, a picture of the wave or the steps of its wave
+    sequence; then level, transpose, detune, key range, velocity range, delay
+    and how voices are given out (polyphonic or unison), with Edit Patch,
+    Mute and Solo.
+  - **Key Zones** and **Velocity Zones.** One bar per part on a dark panel,
+    with a keyboard under the key zones. The picked part glows and its keys
+    are tinted on the keyboard; a click on a bar picks that part.
+  - Part settings are shown as stored, not yet editable.
   - **M** mutes a part; Option-click M leaves that part playing alone (again
     to unmute everything), and Unmute All clears the mutes. Mutes are for
     listening: they last until the app quits and are not stored in the library
@@ -315,8 +326,9 @@ share a row; the source is greyed while its amount is 0.
 `WS_SNAPSHOT=FOLDER` makes the app draw the patch editor's pages into PNG files
 in that folder and quit without opening a window (`WS_SNAPSHOT_PATCH=BANK:SLOT`
 and `WS_SNAPSHOT_SIZE=1360x760` choose the patch and the size;
-`WS_SNAPSHOT_SEQUENCE=BANK:SLOT` draws the wave sequence editor instead, and
-`WS_SNAPSHOT_PLAY=SECONDS` shows its playhead that far into playing). It
+`WS_SNAPSHOT_SEQUENCE=BANK:SLOT` draws the wave sequence editor instead,
+`WS_SNAPSHOT_PLAY=SECONDS` shows its playhead that far into playing, and
+`WS_SNAPSHOT_PERFORMANCE=BANK:SLOT` draws the performance screen). It
 sends nothing to the synth and only reads the library.
 
 - **Live** makes the synth follow the editor. Switching it on points part 1 of
