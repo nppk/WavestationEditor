@@ -61,10 +61,31 @@ the top, bank buttons, and a whole bank in view at once.
   - The panel at the right shows the selected slot: a performance's parts, a
     patch's oscillators and the performances that use it, raw bytes.
 - **Edit** (⌘2). A performance shows its eight parts with bank, patch, level,
-  transpose and key range, a picture of the key zones and velocity zones, and
-  an Edit Patch button per part; the patch editor then has a button back to
-  the performance. Part settings are shown, not yet editable. A patch opens in
-  the patch editor below.
+  transpose and key range, and a picture of the key zones and velocity zones.
+  Part settings are shown, not yet editable. A patch opens in the patch editor
+  below.
+  - **M** mutes a part; Option-click M leaves that part playing alone (again
+    to unmute everything), and Unmute All clears the mutes. Mutes are for
+    listening: they last until the app quits and are not stored in the library
+    or on the synth. With Live on and the synth on that performance, the
+    library's version of the performance is sent to the synth's edit buffer
+    with the muted parts marked as not in use, and sent whole again on unmute
+    or when Live is switched off. With Live off the mutes are only shown.
+    Checked on an A/D (OS 1.25) by measuring its audio output while notes
+    were sent from the Mac: with parts 2 to 6 of a performance muted in the
+    app, a key only those parts cover was silent and a key of part 1 sounded;
+    Unmute All brought them back; the muted state held for a minute. It was
+    also confirmed by ear from a keyboard. One measurement found the mutes
+    undone after notes had been played from a keyboard through a DAW; that did
+    not happen again and its cause was not found.
+    `swift run wstool livetest mute FILE.syx BANK SLOT` plays a chord before
+    and after silencing every part, for checking by ear (add `levels` to set
+    part levels to 0 instead, which measured silent as well).
+    `swift run wstool seq FILE.syx STEP...` runs small steps against the
+    synth (select a performance, send one with parts out of use, play a
+    key); the steps are listed in the source.
+  - Double-click a part, or use its Edit Patch button, to open the patch it
+    plays; the patch editor then has a button back to the performance.
 
 Dragging between banks has not been exercised yet; swapping within a bank,
 undo, search, keyboard stepping and the editor pages have.
@@ -232,6 +253,14 @@ patch as it was when it was opened.
   part; Revert resends the whole patch. Only the synth's edit buffers change.
   The other parts of the performance keep sounding, so a one-part performance
   gives the cleanest audition.
+- A patch opened from a part of the performance the synth is on is edited in
+  its place instead: that part is made the current one and the patch is sent
+  to the edit buffer, so the performance stays as it is, mutes included, and
+  Back does not select the performance again. Muting the other parts then
+  leaves the patch being edited on its own. Changing the mutes loads the
+  performance afresh, so the patch is set up again when it is opened next.
+  The messages were checked in the MIDI log; for parts other than part 1 this
+  has not been confirmed by ear yet.
 - With Live on, selecting a performance in the Browser selects it on
   the synth (bank select, program change, then the current-bank and
   current-number parameters). Confirmed on the A/D's display for RAM1, RAM2,

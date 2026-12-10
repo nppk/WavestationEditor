@@ -1,14 +1,18 @@
 import SwiftUI
 import WavestationKit
 
-/// One performance: its eight parts, where each sits on the keyboard, and a
-/// way into the patch each part plays. Part settings are shown, not edited.
+/// One performance: its eight parts, where each sits on the keyboard, a mute
+/// for each part and a way into the patch each part plays. Part settings are
+/// shown, not edited.
 struct PerformanceView: View {
     @EnvironmentObject private var model: AppModel
     let bank: UInt8
     let slot: Int
     @State private var draftName = ""
     @State private var selectedPart = 0
+    /// When an M button was last clicked: two quick clicks on it are two
+    /// mutes, not a double-click on the part.
+    @State private var lastMuteClick = Date.distantPast
 
     private var list: SlotList { SlotList(bank: bank, kind: .performance) }
     private var performance: WSPerformance? {
@@ -22,24 +26,33 @@ struct PerformanceView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     header(performance)
                     HStack(alignment: .top, spacing: 14) {
-                        GroupBox("Parts") { partsTable(performance) }
+                        GroupBox {
+                            partsTable(performance)
+                        } label: {
+                            HStack(spacing: 10) {
+                                Text("Parts")
+                                Spacer()
+                                muteSummary(performance)
+                            }
+                            .frame(height: 20)
+                        }
                         GroupBox("Part \(selectedPart + 1)") { partDetails(performance) }
                             .frame(width: 280)
                     }
                     HStack(alignment: .top, spacing: 14) {
                         GroupBox("Key Zones") {
-                            KeyZonesView(performance: performance, selectedPart: selectedPart)
+                            KeyZonesView(performance: performance, selectedPart: selectedPart, muted: muted)
                                 .frame(height: 150)
                                 .padding(4)
                         }
                         GroupBox("Velocity Zones") {
-                            VelocityZonesView(performance: performance, selectedPart: selectedPart)
+                            VelocityZonesView(performance: performance, selectedPart: selectedPart, muted: muted)
                                 .frame(height: 150)
                                 .padding(4)
                         }
                         .frame(width: 280)
                     }
-                    Text("Part settings are shown as stored. Changing them here is not available yet; patches can be edited.")
+                    Text("M mutes a part; Option-click M to hear a part alone. Double-click a part to edit its patch. Part settings are shown as stored; changing them here is not available yet.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -49,7 +62,7 @@ struct PerformanceView: View {
             }
             .onAppear {
                 draftName = performance.name
-                selectedPart = performance.usedParts.first?.index ?? 0
+                selectedPart = model.takePartCameBackFrom() ?? performance.usedParts.first?.index ?? 0
             }
             .onChange(of: performance.name) { draftName = $0 }
         }
@@ -79,8 +92,27 @@ struct PerformanceView: View {
 
     // MARK: Parts
 
+    private var muted: Set<Int> {
+        model.mutedParts[AppModel.PatchSlot(bank: bank, slot: slot)] ?? []
+    }
+
+    /// What the mutes do at the moment, next to the title of the parts list.
+    @ViewBuilder private func muteSummary(_ performance: WSPerformance) -> some View {
+        let count = muted.filter { performance.parts[$0].isUsed }.count
+        if count > 0 {
+            Text(model.mutesHeard(bank: bank, slot: slot)
+                ? "\(count) part\(count == 1 ? "" : "s") muted on the synth"
+                : "\(count) muted — heard on the synth once Live is on")
+                .font(.caption)
+                .foregroundStyle(model.mutesHeard(bank: bank, slot: slot) ? Color.orange : Color.secondary)
+            Button("Unmute All") { model.unmuteAll(bank: bank, slot: slot) }
+                .controlSize(.small)
+        }
+    }
+
     private enum Column {
-        static let part: CGFloat = 34
+        static let part: CGFloat = 22
+        static let mute: CGFloat = 26
         static let bank: CGFloat = 62
         static let number: CGFloat = 30
         static let level: CGFloat = 50
@@ -92,7 +124,7 @@ struct PerformanceView: View {
     private func partsTable(_ performance: WSPerformance) -> some View {
         VStack(spacing: 1) {
             HStack(spacing: 8) {
-                Text("Part").frame(width: Column.part, alignment: .leading)
+                Text("Part").frame(width: Column.part + 8 + Column.mute, alignment: .leading)
                 Text("Bank").frame(width: Column.bank, alignment: .leading)
                 Text("No").frame(width: Column.number, alignment: .trailing)
                 Text("Patch").frame(maxWidth: .infinity, alignment: .leading)
@@ -114,28 +146,42 @@ struct PerformanceView: View {
 
     private func partRow(_ part: WSPart, _ performance: WSPerformance) -> some View {
         let chosen = part.index == selectedPart
+        let isMuted = part.isUsed && muted.contains(part.index)
         return HStack(spacing: 8) {
             Text("\(part.index + 1)")
                 .monospacedDigit()
                 .frame(width: Column.part, alignment: .leading)
             if part.isUsed {
-                BankTag(interior: part.interiorBank).frame(width: Column.bank, alignment: .leading)
-                Text(String(format: "%02d", part.patch))
-                    .monospacedDigit()
-                    .frame(width: Column.number, alignment: .trailing)
-                Text(patchName(part) ?? "not loaded")
-                    .foregroundStyle(patchName(part) == nil ? Color.secondary : Color.primary)
-                    .lineLimit(1)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                Text("\(performance.partLevel(part.index))")
-                    .monospacedDigit()
-                    .frame(width: Column.level, alignment: .trailing)
-                Text(signed(performance.partTranspose(part.index)))
-                    .monospacedDigit()
-                    .frame(width: Column.transpose, alignment: .trailing)
-                Text(keys(performance.partKeyZone(part.index)))
-                    .monospacedDigit()
-                    .frame(width: Column.keys, alignment: .trailing)
+                MuteButton(muted: isMuted) { solo in
+                    lastMuteClick = Date()
+                    selectedPart = part.index
+                    if solo {
+                        model.soloPart(part.index, bank: bank, slot: slot)
+                    } else {
+                        model.toggleMute(part: part.index, bank: bank, slot: slot)
+                    }
+                }
+                .frame(width: Column.mute, alignment: .leading)
+                Group {
+                    BankTag(interior: part.interiorBank).frame(width: Column.bank, alignment: .leading)
+                    Text(String(format: "%02d", part.patch))
+                        .monospacedDigit()
+                        .frame(width: Column.number, alignment: .trailing)
+                    Text(patchName(part) ?? "not loaded")
+                        .foregroundStyle(patchName(part) == nil ? Color.secondary : Color.primary)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Text("\(performance.partLevel(part.index))")
+                        .monospacedDigit()
+                        .frame(width: Column.level, alignment: .trailing)
+                    Text(signed(performance.partTranspose(part.index)))
+                        .monospacedDigit()
+                        .frame(width: Column.transpose, alignment: .trailing)
+                    Text(keys(performance.partKeyZone(part.index)))
+                        .monospacedDigit()
+                        .frame(width: Column.keys, alignment: .trailing)
+                }
+                .opacity(isMuted ? 0.4 : 1)
                 Button("Edit Patch") { model.openPatch(of: part, from: SlotRef(list: list, slot: slot)) }
                     .controlSize(.small)
                     .disabled(patchName(part) == nil)
@@ -152,8 +198,10 @@ struct PerformanceView: View {
         .contentShape(Rectangle())
         .onTapGesture { selectedPart = part.index }
         .simultaneousGesture(TapGesture(count: 2).onEnded {
-            if part.isUsed { model.openPatch(of: part, from: SlotRef(list: list, slot: slot)) }
+            guard part.isUsed, Date().timeIntervalSince(lastMuteClick) > 0.6 else { return }
+            model.openPatch(of: part, from: SlotRef(list: list, slot: slot))
         })
+        .help(part.isUsed ? "Double-click to edit this part's patch" : "")
     }
 
     @ViewBuilder private func partDetails(_ performance: WSPerformance) -> some View {
@@ -164,7 +212,7 @@ struct PerformanceView: View {
                 let velocity = performance.partVelocityZone(selectedPart)
                 detail("Patch", patchName(part) ?? "not loaded")
                 detail("From", "\(WSBanks.name(interior: part.interiorBank)) \(String(format: "%02d", part.patch))")
-                detail("Level", "\(performance.partLevel(selectedPart))")
+                detail("Level", "\(performance.partLevel(selectedPart))" + (muted.contains(selectedPart) ? " (muted)" : ""))
                 detail("Transpose", signed(performance.partTranspose(selectedPart)))
                 detail("Key low", Theme.noteName(keyZone.low))
                 detail("Key high", Theme.noteName(keyZone.high))
@@ -202,12 +250,42 @@ struct PerformanceView: View {
     }
 }
 
+// MARK: - Mute
+
+/// The M button of a part. A click mutes or unmutes it; an Option-click
+/// leaves it playing alone.
+struct MuteButton: View {
+    let muted: Bool
+    /// Called with true for an Option-click.
+    let action: (_ solo: Bool) -> Void
+
+    var body: some View {
+        Button {
+            action(NSEvent.modifierFlags.contains(.option))
+        } label: {
+            Text("M")
+                .font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(muted ? Color.black : Color.secondary)
+                .frame(width: 22, height: 18)
+                .background(RoundedRectangle(cornerRadius: 4).fill(muted ? Color.orange : Color.primary.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 4).stroke(Color.primary.opacity(muted ? 0 : 0.18), lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(muted ? "Unmute part" : "Mute part")
+        .help(muted
+            ? "Unmute this part. Option-click to hear it alone."
+            : "Mute this part. Option-click to hear it alone.")
+    }
+}
+
 // MARK: - Zones
 
 /// Where each part sits on the keyboard: one bar per part over 128 keys.
 struct KeyZonesView: View {
     let performance: WSPerformance
     let selectedPart: Int
+    var muted: Set<Int> = []
 
     var body: some View {
         Canvas { context, size in
@@ -232,9 +310,9 @@ struct KeyZonesView: View {
                 let bar = CGRect(
                     x: left + CGFloat(zone.low) * keyWidth, y: y + 2,
                     width: CGFloat(zone.high - zone.low + 1) * keyWidth, height: max(2, rowHeight - 4))
-                let color = Theme.color(interior: part.interiorBank)
+                let color = muted.contains(part.index) ? Color.gray : Theme.color(interior: part.interiorBank)
                 context.fill(Path(roundedRect: bar, cornerRadius: 2),
-                             with: .color(color.opacity(part.index == selectedPart ? 1 : 0.5)))
+                             with: .color(color.opacity(muted.contains(part.index) ? 0.3 : part.index == selectedPart ? 1 : 0.5)))
             }
 
             // A strip of keys with the Cs labelled.
@@ -260,6 +338,7 @@ struct KeyZonesView: View {
 struct VelocityZonesView: View {
     let performance: WSPerformance
     let selectedPart: Int
+    var muted: Set<Int> = []
 
     var body: some View {
         Canvas { context, size in
@@ -281,9 +360,9 @@ struct VelocityZonesView: View {
                 let top = height * (1 - CGFloat(zone.high) / 127)
                 let bottom = height * (1 - CGFloat(max(0, zone.low - 1)) / 127)
                 let bar = CGRect(x: x + 4, y: top, width: max(2, columnWidth - 8), height: max(2, bottom - top))
-                let color = Theme.color(interior: part.interiorBank)
+                let color = muted.contains(part.index) ? Color.gray : Theme.color(interior: part.interiorBank)
                 context.fill(Path(roundedRect: bar, cornerRadius: 2),
-                             with: .color(color.opacity(part.index == selectedPart ? 1 : 0.5)))
+                             with: .color(color.opacity(muted.contains(part.index) ? 0.3 : part.index == selectedPart ? 1 : 0.5)))
             }
             for (value, y) in [(127, CGFloat(5)), (64, height / 2), (1, height - 5)] {
                 context.draw(

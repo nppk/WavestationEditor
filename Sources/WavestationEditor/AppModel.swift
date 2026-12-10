@@ -43,7 +43,7 @@ final class AppModel: ObservableObject {
 
     /// The browser shows a whole bank; the editor shows the one selected slot.
     @Published var page = Page.browser {
-        didSet { if page == .browser { returnTo = nil } }
+        didSet { if page == .browser { returnTo = nil; returnPart = nil } }
     }
 
     /// Text typed in the browser's search field; searches every loaded bank.
@@ -54,6 +54,18 @@ final class AppModel: ObservableObject {
 
     /// Where Back in the patch editor returns to after opening a part's patch.
     @Published var returnTo: SlotRef?
+
+    /// The part that patch was opened from.
+    private var returnPart: Int?
+
+    /// The part to show selected when Back returns to the performance.
+    private var cameBackFromPart: Int?
+
+    /// Hands out that part once.
+    func takePartCameBackFrom() -> Int? {
+        defer { cameBackFromPart = nil }
+        return cameBackFromPart
+    }
 
     /// The window's undo manager, handed over by the view.
     var undoManager: UndoManager?
@@ -225,13 +237,18 @@ final class AppModel: ObservableObject {
     func openPatch(of part: WSPart, from performance: SlotRef) {
         guard let wire = WSBanks.wire(forInterior: part.interiorBank),
               patch(bank: wire, slot: part.patch) != nil else { return }
-        show(SlotList(bank: wire, kind: .patch), slot: part.patch, page: .edit)
+        // Set before the selection moves, so that Live sees where the patch
+        // was opened from.
         returnTo = performance
+        returnPart = part.index
+        show(SlotList(bank: wire, kind: .patch), slot: part.patch, page: .edit)
     }
 
     func goBack() {
         guard let target = returnTo else { return }
+        cameBackFromPart = returnPart
         returnTo = nil
+        returnPart = nil
         show(target.list, slot: target.slot, page: .edit)
     }
 
@@ -307,6 +324,7 @@ final class AppModel: ObservableObject {
             receivedBytes = 0
             // A wave sequence selected while this ran is set up now.
             if wantedWaveAudition != nil, !waveSyncRunning { startWaveAudition() }
+            syncMutes()
         }
     }
 
@@ -744,7 +762,9 @@ final class AppModel: ObservableObject {
     @Published var liveEdit = false {
         didSet {
             if !liveEdit {
+                restoreMutedParts()
                 livePending.removeAll(); liveOrder.removeAll(); liveTarget = nil; synthPerformance = nil
+                synthPerformanceIntact = false
                 stopAuditionNote()
                 if waveWriteConsent != .granted { waveWriteConsent = .notAsked }
                 waveAskAfterSetup = false
@@ -766,15 +786,41 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// The patch the synth's part 1 currently points at for live editing.
+    /// The patch the synth's edit buffer holds for live editing, and the part
+    /// (counted from 0) that plays it.
     private var liveTarget: PatchSlot?
+    private var livePart = 0
 
-    /// Makes the synth play the patch being edited, so live edits are heard:
-    /// part 1 of the selected performance is pointed at the patch's slot and
-    /// the library's version of the patch is sent to the edit buffer. Nothing
-    /// stored on the synth changes. Checked on an A/D (OS 1.25) for RAM1.
+    /// True while the synth's edit buffer holds `synthPerformance` as it was
+    /// selected, apart from parts left out by mutes. Pointing part 1 at
+    /// another patch or playing a wave sequence alone ends that.
+    private var synthPerformanceIntact = false
+
+    /// The part a patch was opened from, when the synth is on that very
+    /// performance and the part still plays that patch.
+    private func partInContext(for target: PatchSlot) -> Int? {
+        guard let origin = returnTo, let part = returnPart, origin.list.kind == .performance,
+              synthPerformanceIntact, synthPerformance == PatchSlot(bank: origin.list.bank, slot: origin.slot),
+              let performance = library.banks[origin.list.bank]?.performances?[origin.slot] else { return nil }
+        let played = performance.parts[part]
+        guard played.isUsed, played.patch == target.slot,
+              WSBanks.wire(forInterior: played.interiorBank) == target.bank else { return nil }
+        return part
+    }
+
+    /// Makes the synth play the patch being edited, so live edits are heard.
+    /// The library's version of the patch is sent to the edit buffer.
+    ///
+    /// A patch opened from a part of the performance the synth is on is heard
+    /// in its place: that part becomes the one being edited and the
+    /// performance stays as it is, mutes included. Any other patch is put on
+    /// part 1 of the selected performance. Nothing stored on the synth
+    /// changes. Part 1 was checked on an A/D (OS 1.25) for RAM1.
     func auditionPatch(_ target: PatchSlot) {
-        guard liveEdit, liveTarget != target, let patch = patch(bank: target.bank, slot: target.slot) else { return }
+        let inContext = partInContext(for: target)
+        let part = inContext ?? 0
+        guard liveEdit, liveTarget != target || livePart != part,
+              let patch = patch(bank: target.bank, slot: target.slot) else { return }
         guard !busy else { return }
         let channel = UInt8(self.channel - 1)
         let dump = WSDump.singlePatch(bank: target.bank, number: UInt8(target.slot), patch: patch)
@@ -785,17 +831,32 @@ final class AppModel: ObservableObject {
                 liveEdit = false
                 throw WSError.device("its MIDI parameter setting is OFF. On the synth's MIDI page set “Parameters” to RECOGNIZE, then switch Live on again")
             }
-            // CURRENT_PART, PART_PATCH_BANK, PART_PATCH_NUM
-            for (number, value) in [(56, 0), (57, Int(target.bank)), (58, target.slot)] {
+            while muteSyncRunning { try await Task.sleep(nanoseconds: 20_000_000) }
+            // CURRENT_PART, then for a patch that is not in its place
+            // PART_PATCH_BANK and PART_PATCH_NUM.
+            var changes = [(56, part)]
+            if inContext == nil {
+                // Muted parts come back first: part 1 may be one of them.
+                if !synthMuted.isEmpty, let on = synthPerformance,
+                   let performance = library.banks[on.bank]?.performances?[on.slot] {
+                    _ = try await sendToEditBuffer(performance)
+                    try await Task.sleep(nanoseconds: 300_000_000)
+                }
+                changes += [(57, Int(target.bank)), (58, target.slot)]
+                synthPerformanceIntact = false
+                synthMuted = []
+            }
+            for (number, value) in changes {
                 try midi.send(WSParameterChange.message(number: number, value: value, channel: channel))
                 try await Task.sleep(nanoseconds: 80_000_000)
             }
             try await Task.sleep(nanoseconds: 300_000_000)
             let outcome = try await device.send(dump)
             liveTarget = target
+            livePart = part
             waveAudition = nil
             return outcome == .acknowledged
-                ? "Live: part 1 on the Wavestation now plays “\(patch.name)” and follows your edits."
+                ? "Live: part \(part + 1) on the Wavestation now plays “\(patch.name)” and follows your edits."
                 : "Live: “\(patch.name)” was sent but the Wavestation did not confirm it."
         }
     }
@@ -814,12 +875,18 @@ final class AppModel: ObservableObject {
             while let target = wantedPerformance, liveEdit {
                 wantedPerformance = nil
                 guard let performance = library.banks[target.bank]?.performances?[target.slot] else { continue }
+                // Coming back from a part's patch: the synth is still on this
+                // performance, with its mutes and the patch being edited.
+                if synthPerformance == target, synthPerformanceIntact { continue }
                 let channel = UInt8(self.channel - 1)
                 let label = "\(WSBanks.name(wire: target.bank)) \(String(format: "%02d", target.slot)) “\(performance.name)”"
                 // A new performance drops the synth's edit buffers, so a patch
                 // opened afterwards has to be set up on part 1 again.
                 liveTarget = nil
                 waveAudition = nil
+                synthPerformanceIntact = false
+                synthMuted = []
+                while muteSyncRunning { try? await Task.sleep(nanoseconds: 20_000_000) }
                 do {
                     for message in WSPerformanceSelect.channelMessages(bank: target.bank, number: target.slot, channel: channel) {
                         try midi.sendPacket(message)
@@ -831,6 +898,7 @@ final class AppModel: ObservableObject {
                         try await Task.sleep(nanoseconds: 80_000_000)
                     }
                     synthPerformance = target
+                    synthPerformanceIntact = true
                     status = "Live: the Wavestation is on \(label)."
                 } catch {
                     liveEdit = false
@@ -841,7 +909,111 @@ final class AppModel: ObservableObject {
     }
 
     private var wantedPerformance: PatchSlot?
-    private var selectingPerformance = false
+    private var selectingPerformance = false {
+        didSet { if !selectingPerformance { syncMutes() } }
+    }
+
+    // MARK: Part mutes
+
+    /// Parts silenced for listening, per performance. They last until the
+    /// app quits: neither the library nor anything stored on the synth changes.
+    @Published private(set) var mutedParts: [PatchSlot: Set<Int>] = [:]
+
+    /// The parts of `synthPerformance` that are left out of the synth's edit
+    /// buffer because of a mute.
+    private var synthMuted: Set<Int> = []
+    private var muteSyncRunning = false
+
+    func isMuted(part: Int, bank: UInt8, slot: Int) -> Bool {
+        mutedParts[PatchSlot(bank: bank, slot: slot)]?.contains(part) == true
+    }
+
+    func toggleMute(part: Int, bank: UInt8, slot: Int) {
+        let key = PatchSlot(bank: bank, slot: slot)
+        var muted = mutedParts[key] ?? []
+        muted.formSymmetricDifference([part])
+        mutedParts[key] = muted.isEmpty ? nil : muted
+        syncMutes()
+    }
+
+    /// Mutes every other part in use, or unmutes everything when this part
+    /// already plays alone.
+    func soloPart(_ part: Int, bank: UInt8, slot: Int) {
+        guard let performance = library.banks[bank]?.performances?[slot] else { return }
+        let key = PatchSlot(bank: bank, slot: slot)
+        let others = Set(performance.usedParts.map(\.index)).subtracting([part])
+        mutedParts[key] = mutedParts[key] == others || others.isEmpty ? nil : others
+        syncMutes()
+    }
+
+    func unmuteAll(bank: UInt8, slot: Int) {
+        mutedParts[PatchSlot(bank: bank, slot: slot)] = nil
+        syncMutes()
+    }
+
+    /// True when mutes of this performance are heard on the synth right now.
+    func mutesHeard(bank: UInt8, slot: Int) -> Bool {
+        liveEdit && synthPerformance == PatchSlot(bank: bank, slot: slot)
+    }
+
+    /// Makes the synth play the performance with the muted parts left out:
+    /// the library's version of the performance goes to the synth's edit
+    /// buffer with those parts marked as not in use. Checked on an A/D
+    /// (OS 1.25) by measuring its audio output and by ear. Nothing stored on
+    /// the synth changes.
+    private func syncMutes() {
+        guard liveEdit, synthPerformanceIntact, !muteSyncRunning, !selectingPerformance, !busy else { return }
+        muteSyncRunning = true
+        Task { @MainActor in
+            defer { muteSyncRunning = false }
+            while liveEdit, synthPerformanceIntact, !selectingPerformance, !busy, let target = synthPerformance,
+                  let performance = library.banks[target.bank]?.performances?[target.slot] {
+                let wanted = (mutedParts[target] ?? []).filter { performance.parts[$0].isUsed }
+                guard wanted != synthMuted else { break }
+                let confirmed: Bool
+                do {
+                    confirmed = try await sendToEditBuffer(performance.silencing(wanted))
+                } catch {
+                    liveEdit = false
+                    alert = AlertMessage(title: "Live stopped", text: error.localizedDescription)
+                    break
+                }
+                // The synth was sent elsewhere meanwhile: it plays that now.
+                guard liveEdit, synthPerformance == target, synthPerformanceIntact else { break }
+                synthMuted = wanted
+                // The performance was loaded afresh, so a patch opened next
+                // is set up again.
+                liveTarget = nil
+                let list = wanted.sorted().map { String($0 + 1) }.joined(separator: ", ")
+                status = (wanted.isEmpty
+                    ? "Live: every part of “\(performance.name)” plays on the Wavestation."
+                    : "Live: part\(wanted.count == 1 ? "" : "s") \(list) muted on the Wavestation.")
+                    + (confirmed ? "" : " The Wavestation did not confirm it.")
+            }
+        }
+    }
+
+    /// Sends a performance to the synth's edit buffer, once more if the synth
+    /// does not confirm it. Addressed as in the hardware tests, where it
+    /// reached the edit buffer and left the stored performance alone.
+    private func sendToEditBuffer(_ performance: WSPerformance) async throws -> Bool {
+        let dump = WSDump.singlePerformance(bank: 0, number: 0, performance: performance)
+        if try await device.send(dump) == .acknowledged { return true }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        return try await device.send(dump) == .acknowledged
+    }
+
+    /// Gives the synth the whole performance back when Live is switched off,
+    /// so it is not left playing with parts missing.
+    private func restoreMutedParts() {
+        defer { synthMuted = [] }
+        guard synthPerformanceIntact, !synthMuted.isEmpty, let target = synthPerformance,
+              let performance = library.banks[target.bank]?.performances?[target.slot] else { return }
+        Task { @MainActor in
+            while muteSyncRunning { try? await Task.sleep(nanoseconds: 20_000_000) }
+            _ = try? await sendToEditBuffer(performance)
+        }
+    }
 
     // MARK: Live wave sequences
 
@@ -1018,6 +1190,8 @@ final class AppModel: ObservableObject {
             }
             // The sequence is made to play alone first, so that it is heard
             // while the bank is compared.
+            synthPerformanceIntact = false
+            synthMuted = []
             var confirmedPatch = try await sendWaveAudition(sound)
             guard liveEdit else { return "Live is off." }
             liveTarget = nil

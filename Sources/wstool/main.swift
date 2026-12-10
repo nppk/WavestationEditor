@@ -1498,6 +1498,66 @@ func liveTest(stage: String, file: String, bank: UInt8, slot: Int, port: String?
         try? device.midi.sendPacket([0x80 | device.channel, 60, 0])
         await pause(0.5)
 
+    case "mute":
+        // BANK SLOT name a performance. Plays a chord, silences every part
+        // and plays the chord again, to hear whether the synth obeys. Add
+        // "levels" to try part levels of 0 instead. Only edit buffers are touched.
+        guard let performance = library.banks[bank]?.performances?[slot] else {
+            print("That file has no performance \(slot) for bank \(bank)."); return
+        }
+        let parts = performance.usedParts
+        func param(_ number: Int, _ value: Int) async {
+            try? device.midi.send(WSParameterChange.message(number: number, value: value, channel: device.channel))
+            await pause(0.08)
+        }
+        func select() async {
+            for message in WSPerformanceSelect.channelMessages(bank: bank, number: slot, channel: device.channel) {
+                try? device.midi.sendPacket(message)
+                await pause(0.05)
+            }
+            await pause(0.3)
+            for message in WSPerformanceSelect.parameterMessages(bank: bank, number: slot, channel: device.channel) {
+                try? device.midi.send(message)
+                await pause(0.08)
+            }
+            await pause(0.5)
+        }
+        func chord(_ label: String) async {
+            print(label)
+            for key in [UInt8(55), 67] { try? device.midi.sendPacket([0x90 | device.channel, key, 100]) }
+            await pause(2.0)
+            for key in [UInt8(55), 67] { try? device.midi.sendPacket([0x80 | device.channel, key, 0]) }
+            await pause(1.5)
+        }
+        let variant = arguments.dropFirst(5).first
+        print("performance “\(performance.name)”, parts \(parts.map { String($0.index + 1) }.joined(separator: " "))")
+        await select()
+        await chord("chord 1: the performance as selected")
+        if variant == "levels" {
+            // Part levels of 0, by parameter change and in a performance sent.
+            for part in parts { await param(56, part.index); await param(61, 0) }
+            await pause(0.3)
+            await chord("chord 2: every part's level set to 0 by parameter change")
+            await select()
+            var raw = performance.raw
+            for part in parts { raw[37 + part.index * 18 + 2] = 0 }
+            if let quiet = try? WSPerformance(raw: raw) {
+                let outcome = try? await device.send(.singlePerformance(bank: 0, number: 0, performance: quiet))
+                print("sent the performance with every level 0: \(outcome == .acknowledged ? "the synth answered data load completed" : "no reply from the synth")")
+            }
+            await pause(0.5)
+            await chord("chord 3: the whole performance sent to the edit buffer with every level 0")
+        } else {
+            // Every part taken out of use, as the editor's mutes do it.
+            let silent = performance.silencing(Set(parts.map(\.index)))
+            let outcome = try? await device.send(.singlePerformance(bank: 0, number: 0, performance: silent))
+            print("sent the performance with no part in use: \(outcome == .acknowledged ? "the synth answered data load completed" : "no reply from the synth")")
+            await pause(1.0)
+            await chord("chord 2: after the performance was sent with no part in use")
+        }
+        await select()
+        print("the performance is selected again, as stored")
+
     case "audition":
         // FILE must hold both the selected performance (RAM1 00 here) and the
         // patch BANK SLOT. Part 1 is pointed at that patch and the other parts
@@ -1544,7 +1604,7 @@ func liveTest(stage: String, file: String, bank: UInt8, slot: Int, port: String?
         print("restored part levels and part 1's patch; reselect the performance on the synth to be sure.")
 
     default:
-        print("stages: setup, dump, stored, notes, transpose, audition, select")
+        print("stages: setup, dump, stored, notes, transpose, audition, select, mute")
     }
 }
 
@@ -1593,6 +1653,78 @@ func listen(seconds: Double, port: String?) async {
     print("Listening for \(Int(seconds)) s…")
     try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
     print(total == 0 ? "Nothing arrived." : "\(total) bytes arrived.")
+}
+
+/// Runs a list of small steps against the synth, for trying things out:
+///
+///   select:BANK:SLOT          select a performance (program change)
+///   param:NUMBER:VALUE        one parameter change
+///   perf:BANK:SLOT[:PARTS]    send a performance from the file to the edit
+///                             buffer, PARTS (like 2,3) taken out of use
+///   perfraw:BANK:SLOT:PART:OFFSET:VALUE[:...]   the same with bytes of parts changed
+///   patch:BANK:SLOT           send a patch from the file to the edit buffer
+///   note:KEY:SECONDS          play one key
+///   wait:SECONDS
+///
+/// Banks are wire numbers and parts count from 1. Only edit buffers are touched.
+@MainActor
+func sequence(file: String, steps: [String], port: String?, channel: String?) async {
+    guard let data = try? Data(contentsOf: URL(fileURLWithPath: file)) else { print("Cannot read \(file)"); exit(1) }
+    var library = WSLibrary()
+    _ = library.importSyx(data)
+    let device = connect(port: port)
+    await resolveChannel(device, channel: channel)
+    func pause(_ seconds: Double) async { try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000)) }
+    func sendPerformance(_ performance: WSPerformance) async {
+        let outcome = try? await device.send(.singlePerformance(bank: 0, number: 0, performance: performance))
+        print("  performance “\(performance.name)”: \(outcome == .acknowledged ? "confirmed" : "NOT confirmed")")
+    }
+    for step in steps {
+        let fields = step.split(separator: ":").map(String.init)
+        let numbers = fields.dropFirst().map { Int($0) ?? 0 }
+        print(step)
+        switch fields.first {
+        case "select" where numbers.count == 2:
+            for message in WSPerformanceSelect.channelMessages(bank: UInt8(numbers[0]), number: numbers[1], channel: device.channel) {
+                try? device.midi.sendPacket(message)
+                await pause(0.05)
+            }
+            await pause(0.3)
+            for message in WSPerformanceSelect.parameterMessages(bank: UInt8(numbers[0]), number: numbers[1], channel: device.channel) {
+                try? device.midi.send(message)
+                await pause(0.08)
+            }
+            await pause(0.3)
+        case "param" where numbers.count == 2:
+            try? device.midi.send(WSParameterChange.message(number: numbers[0], value: numbers[1], channel: device.channel))
+            await pause(0.08)
+        case "perf" where numbers.count >= 2:
+            guard let performance = library.banks[UInt8(numbers[0])]?.performances?[numbers[1]] else { print("  no such performance"); continue }
+            let out = fields.count > 3 ? Set(fields[3].split(separator: ",").compactMap { Int($0) }.map { $0 - 1 }) : []
+            await sendPerformance(performance.silencing(out))
+        case "perfraw" where numbers.count >= 5:
+            guard let performance = library.banks[UInt8(numbers[0])]?.performances?[numbers[1]] else { print("  no such performance"); continue }
+            var raw = performance.raw
+            var at = 2
+            while at + 2 < numbers.count {
+                raw[37 + (numbers[at] - 1) * 18 + numbers[at + 1]] = UInt8(truncatingIfNeeded: numbers[at + 2])
+                at += 3
+            }
+            if let changed = try? WSPerformance(raw: raw) { await sendPerformance(changed) }
+        case "patch" where numbers.count == 2:
+            guard let patch = library.banks[UInt8(numbers[0])]?.patches?[numbers[1]] else { print("  no such patch"); continue }
+            let outcome = try? await device.send(.singlePatch(bank: UInt8(numbers[0]), number: UInt8(numbers[1]), patch: patch))
+            print("  patch “\(patch.name)”: \(outcome == .acknowledged ? "confirmed" : "NOT confirmed")")
+        case "note" where fields.count == 3:
+            try? device.midi.sendPacket([0x90 | device.channel, UInt8(numbers[0]), 100])
+            await pause(Double(fields[2]) ?? 1)
+            try? device.midi.sendPacket([0x80 | device.channel, UInt8(numbers[0]), 0])
+        case "wait" where fields.count == 2:
+            await pause(Double(fields[1]) ?? 1)
+        default:
+            print("  not understood")
+        }
+    }
 }
 
 func runLive(_ operation: @escaping @MainActor () async -> Void) -> Never {
@@ -1645,6 +1777,10 @@ case "livetest" where arguments.count >= 3:
     let bank = arguments.count >= 5 ? UInt8(arguments[3]) ?? 0 : 0
     let slot = arguments.count >= 5 ? Int(arguments[4]) ?? 34 : 34
     runLive { await liveTest(stage: stage, file: file, bank: bank, slot: slot, port: portOption, channel: channelOption) }
+case "seq" where arguments.count >= 3:
+    // wstool seq FILE.syx STEP...
+    let file = arguments[1], steps = Array(arguments.dropFirst(2))
+    runLive { await sequence(file: file, steps: steps, port: portOption, channel: channelOption) }
 case "cabletest":
     runLive { await cableTest(port: portOption) }
 case "note":
@@ -1703,7 +1839,8 @@ default:
            wstool identify [--port NAME]
            wstool linktest [--port NAME] [--channel N]
            wstool cabletest --in NAME --out NAME
-           wstool livetest setup|dump|stored|notes|transpose|audition|select FILE.syx [BANK SLOT] [--port NAME] [--channel N]
+           wstool livetest setup|dump|stored|notes|transpose|audition|select|mute FILE.syx [BANK SLOT] [--port NAME] [--channel N]
+           wstool seq FILE.syx STEP... [--port NAME] [--channel N]
            wstool survey DIR [ram1,ram2,ram3,rom,card] [perf,patch,waveseq] [--port NAME] [--channel N]
            wstool raw "F0 .. F7" [SECONDS] [--port NAME]
            --in NAME and --out NAME pick the input and output separately.

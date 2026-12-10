@@ -173,14 +173,29 @@ public struct WSPerformance: Equatable {
         (Int(partByte(part, 7)), Int(partByte(part, 8)))
     }
 
+    /// A part that is not in use, as the factory performances store one.
+    private static let unusedPart: [UInt8] = [0x00, 0xFF, 0x63, 0x32, 0x34, 0x00, 0x7F, 0x01, 0x7F, 0, 0, 0, 0, 0, 0xFF, 0x01, 0, 0]
+
+    /// This performance with the given parts (counted from 0) taken out of
+    /// use, for muting them. Sent to the edit buffer, such parts were silent
+    /// on an A/D (OS 1.25), measured at its audio output.
+    public func silencing(_ parts: Set<Int>) -> WSPerformance {
+        var copy = self
+        for part in parts where (0 ..< 8).contains(part) {
+            let at = Self.partBase + part * Self.partSize
+            copy.raw.replaceSubrange(at ..< at + Self.partSize, with: Self.unusedPart)
+        }
+        return copy
+    }
+
     /// This performance reduced to part 1 alone at full level over the whole
     /// keyboard, for hearing one patch by itself. The effects stay as they are.
     /// Which patch part 1 plays is set separately.
     public func audition() -> WSPerformance {
         var copy = self
         copy.name = "WS Audition"
-        // An unused part and a plain used one, as the factory performances store them.
-        let unused: [UInt8] = [0x00, 0xFF, 0x63, 0x32, 0x34, 0x00, 0x7F, 0x01, 0x7F, 0, 0, 0, 0, 0, 0xFF, 0x01, 0, 0]
+        // A plain part in use, as the factory performances store one.
+        let unused = Self.unusedPart
         let plain: [UInt8] = [0x00, 0x00, 0x63, 0x32, 0x35, 0x00, 0x7F, 0x01, 0x7F, 0, 0, 0, 0, 0, 0x09, 0x00, 0, 0]
         for part in 0 ..< 8 {
             let at = Self.partBase + part * Self.partSize
