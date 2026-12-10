@@ -10,7 +10,8 @@ import WavestationKit
 ///
 /// WS_SNAPSHOT_PATCH is a wire bank and a slot; without it the first patch in
 /// the library is used. WS_SNAPSHOT_SEQUENCE (also bank:slot) draws the wave
-/// sequence editor instead. WS_SNAPSHOT_SIZE (say 1100x700) sets the page size.
+/// sequence editor instead, and WS_SNAPSHOT_PLAY (seconds) shows it that far
+/// into playing. WS_SNAPSHOT_SIZE (say 1100x700) sets the page size.
 @MainActor
 enum Snapshot {
     static func run(into folder: String) {
@@ -32,7 +33,8 @@ enum Snapshot {
                 exit(1)
             }
             for dark in [false, true] {
-                draw(WaveSequenceView(bank: bank, slot: slot).environmentObject(model), size: size, dark: dark,
+                draw(WaveSequenceView(bank: bank, slot: slot, previewPlayAt: environment["WS_SNAPSHOT_PLAY"].flatMap(Double.init))
+                    .environmentObject(model), size: size, dark: dark,
                      to: "\(folder)/sequence-\(dark ? "dark" : "light").png")
             }
             exit(0)

@@ -123,6 +123,32 @@ name shows the whole sequence at a glance.
   are bars to drag (Option-drag for fine steps), each with a field for typing
   the number and a stepper; Gate is a switch (the step holds for as long as
   the key is down).
+- **Play.** The Play button on the Steps card runs a playhead along the row:
+  the step that is playing lights up, a line sweeps through it, and the words
+  beside the button say which step and which pass through the loop it is on.
+  When playing goes back to the start of the loop a spark flies along the
+  loop bracket; with a back-and-forth loop the line runs backwards and a ring
+  opens where it turns. A gate step glows until Stop is pressed, and a
+  sequence whose loop is off comes to rest on its last step. If the row is
+  wider than the window it scrolls to keep the playing step in view. With
+  Live on and the synth playing this sequence, Play also holds a note on the
+  synth (the same as Hold a Note), so the picture starts with the sound.
+
+  The playhead also follows your playing: each key you press on a keyboard
+  the Mac can hear starts it, and it stops when the last key comes up (a held
+  sustain pedal keeps it going). The Keys menu beside Tempo chooses which
+  MIDI input to follow (any input, one input, or off). The editor only
+  listens there, in parallel with a DAW or anything else using the keyboard;
+  it sends nothing because of it. It follows the newest key only, while on
+  the synth every held note runs its own copy of the sequence.
+
+  The picture is worked out in the editor from the sequence's settings; it is
+  not read from the synth. Tempo sets how fast it runs: a step length of 24
+  is taken as one beat at that tempo, so set it to match what you hear. Three
+  things are assumptions that have not been checked against the A/D by ear:
+  that speed, that a counted loop plays once and then repeats that many more
+  times, and that a back-and-forth loop counts each turn as one repeat.
+  Modulation of the start step is not followed.
 - The 32 wave sequences of a bank share 500 steps; the meter at the top right
   shows how many are free, and a change that would not fit is refused.
 - Every change can be undone (⌘Z); Revert restores the sequence as it was when
@@ -289,7 +315,8 @@ share a row; the source is greyed while its amount is 0.
 `WS_SNAPSHOT=FOLDER` makes the app draw the patch editor's pages into PNG files
 in that folder and quit without opening a window (`WS_SNAPSHOT_PATCH=BANK:SLOT`
 and `WS_SNAPSHOT_SIZE=1360x760` choose the patch and the size;
-`WS_SNAPSHOT_SEQUENCE=BANK:SLOT` draws the wave sequence editor instead). It
+`WS_SNAPSHOT_SEQUENCE=BANK:SLOT` draws the wave sequence editor instead, and
+`WS_SNAPSHOT_PLAY=SECONDS` shows its playhead that far into playing). It
 sends nothing to the synth and only reads the library.
 
 - **Live** makes the synth follow the editor. Switching it on points part 1 of

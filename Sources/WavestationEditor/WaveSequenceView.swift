@@ -12,6 +12,8 @@ struct WaveSequenceView: View {
     @EnvironmentObject private var model: AppModel
     let bank: UInt8
     let slot: Int
+    /// For pictures of the editor: show playing this many seconds in.
+    var previewPlayAt: Double?
 
     @State private var draftName = ""
     /// The sequence as it was when the editor opened, for Revert.
@@ -24,6 +26,11 @@ struct WaveSequenceView: View {
     @State private var waveDrag: (wave: Int, location: CGPoint, target: Int?)?
     @State private var geometry = TimelineGeometry()
     @State private var waveSearch = ""
+    /// The playhead, while it is shown.
+    @State private var playStart: Date?
+    @State private var playRelease: Date?
+    /// The picture takes a step length of 24 as one beat at this tempo.
+    @AppStorage("waveSequenceTempo") private var tempo = 120.0
 
     static let space = "wave-sequence-editor"
     static let timeline = "wave-sequence-timeline"
@@ -79,15 +86,76 @@ struct WaveSequenceView: View {
                 draftName = model.names(list)?[slot] ?? ""
                 original = sequence
                 model.selectedSteps = [0]
+                if let previewPlayAt { playStart = Date().addingTimeInterval(-previewPlayAt) }
             }
             .onChange(of: model.names(list)?[slot] ?? "") { draftName = $0 }
-            .onDisappear { model.stopAuditionNote() }
+            .onChange(of: model.auditionNoteOn) { held in if held { startPlayhead() } else { releasePlayhead() } }
+            // A key played on a keyboard the Mac can hear runs the playhead too.
+            .onChange(of: model.lastKeyDown) { pressed in if let pressed { startPlayhead(at: pressed) } }
+            .onChange(of: model.keysSounding) { sounding in if !sounding, !model.auditionNoteOn { releasePlayhead() } }
+            .onDisappear {
+                model.stopAuditionNote()
+                playStart = nil
+                playRelease = nil
+            }
         } else {
             Text("This wave sequence has no steps.")
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+
+    // MARK: Playhead
+
+    private var run: WavePlayRun? {
+        playStart.map { WavePlayRun(start: $0, release: playRelease, unitsPerSecond: max(20, min(400, tempo)) * 24 / 60) }
+    }
+
+    private var playing: Bool { playStart != nil && playRelease == nil }
+
+    private func startPlayhead(at time: Date = Date()) {
+        playStart = time
+        playRelease = nil
+    }
+
+    /// The key comes up: the picture runs on for a moment, fading, then goes.
+    private func releasePlayhead() {
+        guard playStart != nil, playRelease == nil else { return }
+        let released = Date()
+        playRelease = released
+        DispatchQueue.main.asyncAfter(deadline: .now() + WavePlayRun.tail) {
+            if playRelease == released {
+                playStart = nil
+                playRelease = nil
+            }
+        }
+    }
+
+    /// With Live on and the synth playing this sequence, Play holds a note on
+    /// the synth and the picture follows it. Otherwise only the picture runs.
+    private func togglePlay() {
+        if model.waveLiveNote(bank: bank, slot: slot) != nil {
+            model.toggleAuditionNote()
+        } else if playing {
+            releasePlayhead()
+        } else {
+            startPlayhead()
+        }
+    }
+
+    /// Keeps the playing step in view when the row is wider than the window.
+    private func follow(_ index: Int, _ frame: (origins: [CGFloat], widths: [CGFloat], end: CGFloat), _ proxy: ScrollViewProxy) {
+        guard frame.origins.indices.contains(index), geometry.visible.width > 0 else { return }
+        let visibleLeft = geometry.visible.minX - geometry.contentOrigin.x
+        let visibleRight = visibleLeft + geometry.visible.width
+        let left = frame.origins[index]
+        let right = left + frame.widths[index]
+        if left < visibleLeft || right > visibleRight {
+            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.anchor(index), anchor: .leading) }
+        }
+    }
+
+    private static func anchor(_ index: Int) -> String { "wave-step-\(index)" }
 
     // MARK: Editing helpers
 
@@ -311,13 +379,49 @@ struct WaveSequenceView: View {
                     .disabled(model.selectedSteps.isEmpty || sequence.steps.count <= 1)
                 }
                 .disabled(!editable)
+                Divider().frame(height: 16)
+                Button { togglePlay() } label: {
+                    Label(playing ? "Stop" : "Play", systemImage: playing ? "stop.fill" : "play.fill")
+                        .frame(minWidth: 44)
+                }
+                .tint(Self.loopColor)
+                .help("Shows how the sequence moves through its steps and its loop. With Live on and the synth playing this sequence, it also holds a note there so you hear it.")
+                if let run {
+                    WavePlayReadout(sequence: sequence, run: run, color: Self.loopColor)
+                }
                 Spacer(minLength: 8)
+                HStack(spacing: 3) {
+                    Text("Tempo").font(.system(size: 10)).foregroundStyle(.secondary)
+                    TextField("Tempo", value: $tempo, format: .number.precision(.fractionLength(0)))
+                        .textFieldStyle(.roundedBorder)
+                        .multilineTextAlignment(.trailing)
+                        .frame(width: 44)
+                    Stepper("Tempo", value: $tempo, in: 20 ... 400, step: 1).labelsHidden()
+                }
+                .help("How fast the picture runs: a step length of 24 is one beat at this tempo. The picture is worked out here, not read from the synth, so set this to match what you hear.")
+                Menu {
+                    Picker("Follow keys from", selection: $model.keyInput) {
+                        Text("Any input").tag(Int32(0))
+                        ForEach(model.sources) { source in Text(source.name).tag(source.id) }
+                        Divider()
+                        Text("Off").tag(Int32(-1))
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Label(model.keyInput < 0 ? "Keys off" : "Keys", systemImage: "pianokeys")
+                        .foregroundStyle(model.keysSounding ? Self.loopColor : Color.secondary)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("The playhead starts when you play a key and stops when you let go. Choose the input your keyboard is on (now: \(model.keyInputName)). The editor only listens; it sends nothing because of it.")
                 legend
             }
             .controlSize(.small)
 
-            ScrollView(.horizontal) {
-                timeline(sequence)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    timeline(sequence, proxy)
+                }
             }
             .background(GeometryReader { proxy in
                 let frame = proxy.frame(in: .named(Self.space))
@@ -367,11 +471,21 @@ struct WaveSequenceView: View {
         insert(wave: nil, at: index + 1, in: sequence)
     }
 
-    private func timeline(_ sequence: WSWaveSequence) -> some View {
+    private func timeline(_ sequence: WSWaveSequence, _ proxy: ScrollViewProxy) -> some View {
         let frame = layout(sequence.steps)
         let height = Lane.loop + Lane.blocks + Lane.foot
         return ZStack(alignment: .topLeading) {
             loopBracket(sequence, frame)
+
+            // Marks for scrolling a step into view while it plays.
+            ForEach(Array(frame.origins.enumerated()), id: \.offset) { index, origin in
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: max(0, origin - 60), height: 1)
+                    Color.clear.frame(width: 1, height: 1).id(Self.anchor(index))
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
 
             ForEach(Array(sequence.steps.enumerated()), id: \.offset) { index, step in
                 let dragged = reorder?.index == index
@@ -412,6 +526,14 @@ struct WaveSequenceView: View {
 
             if let target = reorder?.target ?? waveDrag?.target {
                 insertionMark(target, frame, skipping: reorder?.index)
+            }
+
+            if let run {
+                WavePlayheadOverlay(sequence: sequence, origins: frame.origins, widths: frame.widths,
+                                    top: Lane.loop, height: Lane.blocks, run: run, loopColor: Self.loopColor,
+                                    onStep: { follow($0, frame, proxy) })
+                    .frame(width: frame.end + Lane.inset + 40, height: height)
+                    .zIndex(8)
             }
         }
         .frame(width: frame.end + Lane.inset + 40, height: height, alignment: .topLeading)

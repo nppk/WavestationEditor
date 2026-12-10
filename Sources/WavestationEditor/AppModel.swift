@@ -140,6 +140,9 @@ final class AppModel: ObservableObject {
         midi.onActivity = { [weak self] _ in
             MainActor.assumeIsolated { self?.noteActivity() }
         }
+        midi.onKeyMessage = { [weak self] status, data1, data2, time in
+            MainActor.assumeIsolated { self?.keyMessage(status, data1, data2, time) }
+        }
         device.onUnsolicited = { [weak self] message in
             MainActor.assumeIsolated { self?.receivedFromFrontPanel(message) }
         }
@@ -152,6 +155,8 @@ final class AppModel: ObservableObject {
         device.channel = UInt8(channel - 1)
         sourceID = Int32(truncatingIfNeeded: defaults.integer(forKey: "midiSource"))
         destinationID = Int32(truncatingIfNeeded: defaults.integer(forKey: "midiDestination"))
+        // Listening for played keys is on, for every input, until it is changed.
+        keyInput = Int32(truncatingIfNeeded: defaults.integer(forKey: "keyInput"))
         refreshPorts()
 
         selection = SlotList(bank: banks[0].wire, kind: .performance)
@@ -306,6 +311,80 @@ final class AppModel: ObservableObject {
         // Reconnect after the interface was unplugged and plugged back in.
         midi.selectSource(sourceID == 0 ? nil : sourceID)
         midi.selectDestination(destinationID == 0 ? nil : destinationID)
+        listenForKeys()
+    }
+
+    // MARK: Played keys
+
+    /// Where played notes are listened for, so the wave sequence editor can
+    /// run its playhead with them: -1 is off, 0 every input, anything else
+    /// one input's unique ID. Listening sends nothing.
+    @Published var keyInput: Int32 = 0 {
+        didSet {
+            guard keyInput != oldValue else { return }
+            UserDefaults.standard.set(Int(keyInput), forKey: "keyInput")
+            clearKeys()
+            listenForKeys()
+        }
+    }
+
+    /// When the last key went down; changes with every key press.
+    @Published private(set) var lastKeyDown: Date?
+    /// Whether a played note is sounding: a key is down, or the sustain pedal holds one.
+    @Published private(set) var keysSounding = false
+
+    private var keysDown = Set<UInt16>()
+    private var keysSustained = Set<UInt16>()
+    private var pedalsDown = Set<UInt8>()
+
+    var keyInputName: String {
+        switch keyInput {
+        case -1: return "Off"
+        case 0: return "Any input"
+        default: return sources.first { $0.id == keyInput }?.name ?? "Missing input"
+        }
+    }
+
+    private func listenForKeys() {
+        midi.listenForKeys(keyInput < 0 ? .off : (keyInput == 0 ? .all : .one(keyInput)))
+    }
+
+    private func clearKeys() {
+        keysDown = []
+        keysSustained = []
+        pedalsDown = []
+        if keysSounding { keysSounding = false }
+    }
+
+    /// Keeps track of which played notes sound. A key that comes up while the
+    /// sustain pedal is down goes on sounding until the pedal comes up.
+    private func keyMessage(_ status: UInt8, _ data1: UInt8, _ data2: UInt8, _ time: Date) {
+        let channel = status & 0x0F
+        let key = UInt16(channel) << 8 | UInt16(data1)
+        switch status & 0xF0 {
+        case 0x90 where data2 > 0:
+            keysDown.insert(key)
+            keysSustained.remove(key)
+            lastKeyDown = time
+        case 0x80, 0x90:
+            guard keysDown.remove(key) != nil else { break }
+            if pedalsDown.contains(channel) { keysSustained.insert(key) }
+        case 0xB0 where data1 == 64:
+            if data2 >= 64 {
+                pedalsDown.insert(channel)
+            } else {
+                pedalsDown.remove(channel)
+                keysSustained = keysSustained.filter { UInt8($0 >> 8) != channel }
+            }
+        case 0xB0 where data1 == 120 || data1 == 123:
+            // All sound off, all notes off.
+            keysDown = keysDown.filter { UInt8($0 >> 8) != channel }
+            keysSustained = keysSustained.filter { UInt8($0 >> 8) != channel }
+        default:
+            break
+        }
+        let sounding = !keysDown.isEmpty || !keysSustained.isEmpty
+        if sounding != keysSounding { keysSounding = sounding }
     }
 
     private func run(_ label: String, _ operation: @escaping () async throws -> String) {

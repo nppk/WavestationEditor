@@ -603,6 +603,7 @@ func selftest() {
     check(fromAll.importSyx(Data(allMessage.bytes)).applied.count == 6 && fromAll.has(.patch, bank: 1), "an all-data dump imports into the library")
 
     patchParameterChecks()
+    wavePlaybackChecks()
 
     print(failures == 0 ? "\nAll checks passed." : "\n\(failures) check(s) failed.")
     exit(failures == 0 ? 0 : 1)
@@ -610,6 +611,58 @@ func selftest() {
 
 /// The patch parameter catalogue: every parameter reads back what was written,
 /// and writing one leaves every other parameter alone.
+/// Where a wave sequence is after some time, followed through its loop.
+func wavePlaybackChecks() {
+    func at(_ sequence: WSWaveSequence, _ time: Double, released: Double? = nil) -> WSWavePlayback {
+        WSWavePlayback.position(in: sequence, at: time, releasedAt: released)
+    }
+    var plain = WSWaveSequence(steps: [10, 20, 30].map { WSWaveStep(duration: $0) })
+    plain.loopRepeats = 0
+    check(at(plain, 5).step == 0 && at(plain, 5).progress == 0.5, "playback: halfway through the first step")
+    check(at(plain, 10).step == 1 && at(plain, 10).progress == 0, "playback: the next step starts when the first ends")
+    check(at(plain, 59).step == 2 && !at(plain, 59).finished, "playback: the last step plays")
+    check(at(plain, 60).finished && at(plain, 60).step == 2 && at(plain, 500).finished, "playback: without a loop it rests on the last step")
+
+    var started = plain
+    started.startStep = 1
+    check(at(started, 0).step == 1 && at(started, 20).step == 2, "playback: starts on the start step")
+
+    var forever = plain
+    forever.loopStart = 1
+    forever.loopEnd = 2
+    forever.loopRepeats = WSWaveSequence.infiniteRepeats
+    check(at(forever, 60).step == 1 && at(forever, 60).repeatsDone == 1 && at(forever, 60).sinceTurn == 0, "playback: the loop goes back to its first step")
+    check(at(forever, 10 + 50 * 3 + 5).step == 1 && at(forever, 165).repeatsDone == 3 && at(forever, 165).progress == 0.25, "playback: a loop set to forever keeps going")
+    check(at(forever, 10 + 50 * 40 + 25).step == 2, "playback: forty passes on it is still in the loop")
+
+    var counted = plain
+    counted.loopStart = 0
+    counted.loopEnd = 1
+    counted.loopRepeats = 2
+    check(at(counted, 35).step == 0 && at(counted, 35).repeatsDone == 1, "playback: first repeat of a counted loop")
+    check(at(counted, 75).step == 1 && at(counted, 75).repeatsDone == 2, "playback: second repeat of a counted loop")
+    check(at(counted, 95).step == 2 && at(counted, 119).step == 2 && at(counted, 120).finished, "playback: after its repeats the loop is left and the sequence ends")
+
+    var bounce = plain
+    bounce.loopStart = 0
+    bounce.loopEnd = 2
+    bounce.loopRepeats = WSWaveSequence.infiniteRepeats
+    bounce.backAndForth = true
+    check(at(bounce, 65).step == 1 && at(bounce, 65).backwards, "playback: back and forth runs back from the loop's end")
+    check(at(bounce, 85).step == 0 && at(bounce, 85).backwards, "playback: back and forth reaches the loop's start")
+    check(at(bounce, 95).step == 1 && !at(bounce, 95).backwards && at(bounce, 95).repeatsDone == 2, "playback: back and forth turns forwards again")
+
+    var gated = WSWaveSequence(steps: [WSWaveStep(duration: 10), WSWaveStep(duration: WSWaveStep.gate), WSWaveStep(duration: 10)])
+    gated.loopRepeats = 0
+    check(at(gated, 400).step == 1 && at(gated, 400).waiting, "playback: a gate step waits while the key is down")
+    check(at(gated, 55, released: 50).step == 2 && at(gated, 55, released: 50).progress == 0.5, "playback: a gate step ends when the key comes up")
+    check(at(gated, 60, released: 50).finished, "playback: the sequence ends after the gate step is let go")
+
+    var allGates = WSWaveSequence(steps: [WSWaveStep(duration: WSWaveStep.gate), WSWaveStep(duration: WSWaveStep.gate)])
+    allGates.loopRepeats = WSWaveSequence.infiniteRepeats
+    check(at(allGates, 90, released: 50).step < 2, "playback: a loop of nothing but released gate steps does not hang")
+}
+
 func patchParameterChecks() {
     let slots: [(WSPatchParam, Int)] = WSPatchParams.common.map { ($0, 0) }
         + (0 ..< 4).flatMap { wave in WSPatchParams.wave.map { ($0, wave) } }

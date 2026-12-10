@@ -100,6 +100,85 @@ public final class MIDIManager {
         if client != 0 { MIDIClientDispose(client) }
     }
 
+    // MARK: Keys
+
+    /// Which inputs are listened to for played notes.
+    public enum KeyListening: Equatable {
+        case off
+        /// Every input the Mac has.
+        case all
+        /// The input with this unique ID.
+        case one(Int32)
+    }
+
+    /// A note or controller message arrived on a listened input: the status
+    /// byte, its two data bytes and when it arrived. Only note on, note off
+    /// and controllers are passed on. Nothing is sent anywhere because of it.
+    public var onKeyMessage: ((_ status: UInt8, _ data1: UInt8, _ data2: UInt8, _ time: Date) -> Void)?
+
+    private var keyPort = MIDIPortRef()
+    private var keySources = [MIDIEndpointRef]()
+
+    /// Chooses the inputs to listen to for played notes. This is apart from
+    /// the input chosen with `selectSource`, which is for the synth's answers;
+    /// an input can serve as both. Call it again when devices come or go.
+    public func listenForKeys(_ choice: KeyListening) {
+        for source in keySources { MIDIPortDisconnectSource(keyPort, source) }
+        keySources = []
+        let wanted: [MIDIEndpointInfo]
+        switch choice {
+        case .off: wanted = []
+        case .all: wanted = sources()
+        case .one(let id): wanted = sources().filter { $0.id == id }
+        }
+        guard !wanted.isEmpty else { return }
+        if keyPort == 0 {
+            MIDIInputPortCreateWithProtocol(client, "Keys" as CFString, ._1_0, &keyPort) { [weak self] list, _ in
+                self?.readKeys(events: list)
+            }
+        }
+        for source in wanted where MIDIPortConnectSource(keyPort, source.ref, nil) == noErr {
+            keySources.append(source.ref)
+        }
+    }
+
+    /// Picks the notes and controllers out of a delivery; see `read(events:)`
+    /// for the layout.
+    private func readKeys(events list: UnsafePointer<MIDIEventList>) {
+        var found = [(UInt8, UInt8, UInt8)]()
+        let count = Int(list.pointee.numPackets)
+        var packet = UnsafeRawPointer(list).advanced(by: 8)
+        for _ in 0 ..< count {
+            let wordCount = Int(packet.loadUnaligned(fromByteOffset: 8, as: UInt32.self))
+            var index = 0
+            while index < wordCount {
+                let word = packet.loadUnaligned(fromByteOffset: 12 + index * 4, as: UInt32.self)
+                let type = word >> 28
+                let length: Int
+                switch type {
+                case 0x0, 0x1, 0x2, 0x6, 0x7: length = 1
+                case 0x3, 0x4, 0x8, 0x9, 0xA: length = 2
+                case 0xB, 0xC: length = 3
+                default: length = 4
+                }
+                if type == 0x2 {
+                    let status = UInt8((word >> 16) & 0xFF)
+                    let kind = status & 0xF0
+                    if kind == 0x80 || kind == 0x90 || kind == 0xB0 {
+                        found.append((status, UInt8((word >> 8) & 0x7F), UInt8(word & 0x7F)))
+                    }
+                }
+                index += length
+            }
+            packet = packet.advanced(by: 12 + wordCount * 4)
+        }
+        guard !found.isEmpty else { return }
+        let time = Date()
+        DispatchQueue.main.async { [weak self] in
+            for (status, data1, data2) in found { self?.onKeyMessage?(status, data1, data2, time) }
+        }
+    }
+
     // MARK: Endpoints
 
     public func sources() -> [MIDIEndpointInfo] {
