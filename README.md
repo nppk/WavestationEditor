@@ -240,11 +240,45 @@ steps are moved or retimed.
 
 ## Patch editor
 
-Select a patch in the Browser and open Edit. Each oscillator has a tab
-with its wave, pitch, filter, envelopes, LFOs and pan; the Mix tab has the
-vector (mix) envelope with draggable points; Info shows where the patch is used
-and its raw bytes. Edits change the library right away; Revert restores the
-patch as it was when it was opened.
+Select a patch in the Browser and open Edit. Each oscillator has a tab in its
+own colour that names what it plays and shows its level; the Mix tab has the
+vector (mix) envelope; Info shows where the patch is used and its raw bytes.
+Edits change the library right away; Revert restores the patch as it was when
+it was opened.
+
+An oscillator's page is a set of cards, one per section, each with its own
+colour, icon and picture. The strip above them jumps to a section and flashes
+its card.
+
+- **Wave**: the wave's name on a display, with the steps of its wave sequence
+  or a picture of the wave. Only the plain shapes (sine, triangle, square,
+  pulse, saw) are drawn as they are; every other wave gets a squiggle worked
+  out from its number, to tell waves apart, not to show the real waveform.
+- **Filter**: the low-pass response; drag sideways for the cutoff. The dashed
+  lift at the top end is the exciter.
+- **Amp Envelope** and **Envelope 1**: drag a point up and down for its level
+  and sideways for the time to reach it. The dashed stretch is the held note.
+- **LFO 1 and 2**: the wave from key-down, with its delay and fade-in; drag
+  sideways for the rate and up and down for the amount. Shapes are picked
+  from five small drawings.
+- **Pitch**: the ramp a note starts with; drag for its amount and time.
+- **Pan**: where low and high keys, and soft and hard notes, land between
+  left and right.
+- **Mix**: the path on the diamond with A, B, C and D at its corners (A left,
+  B top, C right, D bottom, as around the synth's joystick); drag its points.
+
+The graphs are sketches of the settings, not measurements: their time and
+frequency scales are not the synth's. Which side positive pan amounts and mix
+values lean to follows the usual convention and has not been checked by ear.
+
+Numbers are bars: click or drag to set one, hold Option while dragging for
+fine steps, or use the arrows beside it. A modulation source and its amount
+share a row; the source is greyed while its amount is 0.
+
+`WS_SNAPSHOT=FOLDER` makes the app draw the patch editor's pages into PNG files
+in that folder and quit without opening a window (`WS_SNAPSHOT_PATCH=BANK:SLOT`
+and `WS_SNAPSHOT_SIZE=1360x760` choose the patch and the size). It sends
+nothing to the synth and only reads the library.
 
 - **Live** makes the synth follow the editor. Switching it on points part 1 of
   the performance selected on the synth at the patch's slot, sends the

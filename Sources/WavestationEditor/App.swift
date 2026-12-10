@@ -1,7 +1,6 @@
 import SwiftUI
 import WavestationKit
 
-@main
 struct WavestationEditorApp: App {
     @StateObject private var model = AppModel()
 
