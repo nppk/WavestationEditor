@@ -1,15 +1,56 @@
 import SwiftUI
 import WavestationKit
 
-/// Colours and small shared pieces. Each kind of bank has its own colour, and
-/// the same colour is used wherever a bank is mentioned: the bank buttons, the
-/// tags in part lists and the dots in the slot grid.
+/// Colours, type and small shared pieces. The look follows the instrument:
+/// a matte charcoal chassis, white silkscreen capitals, LEDs, and recessed
+/// screens that glow in the colour of what they show. The window is dark
+/// whatever the system appearance is, like the unit itself.
+///
+/// Each kind of bank has its own colour, and the same colour is used wherever
+/// a bank is mentioned: the bank buttons, the tags in part lists and the dots
+/// in the slot grid.
 enum Theme {
+    // MARK: Materials
+
+    /// The body of the instrument: the window's own background.
+    static let chassis = Color(hex: 0x121317)
+    /// A module on the chassis: cards and panels.
+    static let card = Color(hex: 0x1A1C22)
+    /// The hairline around a card.
+    static let line = Color(hex: 0x2B2E37)
+    /// A brighter hairline, for what is selected or raised.
+    static let lineBright = Color(hex: 0x3A3D47)
+    /// A recessed screen: graphs, the step row, value wells.
+    static let screen = Color(hex: 0x0C0D10)
+    /// Labels printed on the chassis.
+    static let silk = Color(hex: 0xE9EAEE)
+    /// Printed labels that matter less.
+    static let silkDim = Color(hex: 0xA3A8B3)
+    /// The one accent: what is chosen, what is live, the main button.
+    static let accent = Color(hex: 0xFF6B2C)
+    /// The glass of the display at the top of the window, and its ink.
+    static let lcdGlass = Color(hex: 0xA7BBAD)
+    static let lcdInk = Color(hex: 0x16221D)
+    static let ledGreen = Color(hex: 0x47D16C)
+    static let ledRed = Color(hex: 0xFF3B30)
+
+    // MARK: Type
+
+    /// Narrow capitals, as printed on the front panel: titles and key names.
+    static func silkscreen(_ size: CGFloat, weight: Font.Weight = .semibold) -> Font {
+        .system(size: size, weight: weight).width(.condensed)
+    }
+
+    /// Fixed-width figures, for every number that is read off a control.
+    static func number(_ size: CGFloat, weight: Font.Weight = .regular) -> Font {
+        .system(size: size, weight: weight, design: .monospaced)
+    }
+
     static func color(wire bank: UInt8) -> Color {
         switch bank {
-        case 0, 1, 4: return .orange // RAM
-        case 2: return .purple // ROM
-        case 3: return .pink // CARD
+        case 0, 1, 4: return Color(hex: 0xFFA24A) // RAM
+        case 2: return Color(hex: 0xB98CFF) // ROM
+        case 3: return Color(hex: 0xFF7AA8) // CARD
         default: return .gray
         }
     }
@@ -18,19 +59,15 @@ enum Theme {
         WSBanks.wire(forInterior: bank).map(color(wire:)) ?? .gray
     }
 
-    /// Background of the display strip at the top of the window.
-    static let display = Color(red: 0.07, green: 0.08, blue: 0.13)
-
-    /// Background of the graphs in the patch editor. Dark in both appearances,
-    /// like the display, so the coloured curves read the same everywhere.
-    static let panel = Color(red: 0.09, green: 0.10, blue: 0.16)
+    /// Background of the graphs in the editors: a recessed screen.
+    static let panel = screen
 
     /// One colour per oscillator, used on the wave tabs and the mix diamond.
     static let waveColors = [
-        Color(red: 0.97, green: 0.45, blue: 0.45), // A
-        Color(red: 0.96, green: 0.71, blue: 0.25), // B
-        Color(red: 0.22, green: 0.74, blue: 0.72), // C
-        Color(red: 0.64, green: 0.53, blue: 0.96), // D
+        Color(hex: 0xFF6B6B), // A
+        Color(hex: 0xFFB347), // B
+        Color(hex: 0x3FD0C0), // C
+        Color(hex: 0xB98CFF), // D
     ]
 
     /// One colour per part of a performance, used wherever that part shows:
@@ -55,6 +92,51 @@ enum Theme {
     }
 }
 
+extension Color {
+    /// A colour from its hexadecimal RGB value, as written in the design.
+    init(hex: UInt32) {
+        self.init(red: Double((hex >> 16) & 0xFF) / 255, green: Double((hex >> 8) & 0xFF) / 255, blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+/// A small light: on in its colour with a glow, or dark.
+struct LED: View {
+    let color: Color
+    var on = true
+    var size: CGFloat = 8
+
+    var body: some View {
+        Circle()
+            .fill(on ? color : color.opacity(0.22))
+            .frame(width: size, height: size)
+            .shadow(color: on ? color.opacity(0.9) : .clear, radius: size * 0.6)
+            .accessibilityHidden(true)
+    }
+}
+
+/// A label as printed on the chassis: narrow capitals, spaced out.
+struct SilkLabel: View {
+    let text: String
+    var size: CGFloat = 13
+    var weight = Font.Weight.semibold
+    var color = Theme.silk
+
+    init(_ text: String, size: CGFloat = 13, weight: Font.Weight = .semibold, color: Color = Theme.silk) {
+        self.text = text
+        self.size = size
+        self.weight = weight
+        self.color = color
+    }
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(Theme.silkscreen(size, weight: weight))
+            .tracking(size * 0.13)
+            .foregroundStyle(color)
+            .lineLimit(1)
+    }
+}
+
 /// A bank's name in its colour, outlined.
 struct BankTag: View {
     let name: String
@@ -72,11 +154,12 @@ struct BankTag: View {
 
     var body: some View {
         Text(name)
-            .font(.caption.weight(.semibold))
+            .font(Theme.silkscreen(12))
+            .tracking(1.4)
             .foregroundStyle(color)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 1.5)
-            .overlay(RoundedRectangle(cornerRadius: 4).stroke(color.opacity(0.7), lineWidth: 1))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(color.opacity(0.8), lineWidth: 1))
             .fixedSize()
     }
 }
@@ -88,18 +171,18 @@ struct BankTag: View {
 extension WSParamGroup {
     var color: Color {
         switch self {
-        case .structure: return Color(red: 0.55, green: 0.60, blue: 0.68)
-        case .mix: return Color(red: 0.30, green: 0.67, blue: 0.96)
-        case .mixMod: return Color(red: 0.50, green: 0.53, blue: 0.96)
-        case .wave: return Color(red: 0.16, green: 0.72, blue: 0.78)
-        case .pitch: return Color(red: 0.36, green: 0.57, blue: 0.97)
-        case .filter: return Color(red: 0.98, green: 0.62, blue: 0.22)
-        case .ampEnvelope: return Color(red: 0.95, green: 0.40, blue: 0.50)
-        case .amp: return Color(red: 0.96, green: 0.52, blue: 0.38)
-        case .envelope1: return Color(red: 0.68, green: 0.49, blue: 0.94)
-        case .lfo1: return Color(red: 0.33, green: 0.78, blue: 0.48)
-        case .lfo2: return Color(red: 0.62, green: 0.78, blue: 0.27)
-        case .pan: return Color(red: 0.93, green: 0.74, blue: 0.24)
+        case .structure: return Color(hex: 0xA3A8B3)
+        case .mix: return Color(hex: 0x57B8FF)
+        case .mixMod: return Color(hex: 0x8F9BFF)
+        case .wave: return Color(hex: 0x3FD0C0)
+        case .pitch: return Color(hex: 0x6FB1FF)
+        case .filter: return Color(hex: 0xFFA24A)
+        case .ampEnvelope: return Color(hex: 0xFF7AA8)
+        case .amp: return Color(hex: 0xFF8E6B)
+        case .envelope1: return Color(hex: 0xB98CFF)
+        case .lfo1: return Color(hex: 0x7DDC6C)
+        case .lfo2: return Color(hex: 0xC6E05A)
+        case .pan: return Color(hex: 0xFFD166)
         }
     }
 
@@ -187,7 +270,23 @@ private struct GlyphShape: Shape {
     }
 }
 
-/// A section's glyph on a rounded tile of its colour.
+/// The dark tile a badge sits on, with a hairline in the badge's colour.
+private struct BadgeTile: ViewModifier {
+    let color: Color
+    let size: CGFloat
+
+    func body(content: Content) -> some View {
+        content
+            .foregroundStyle(color)
+            .shadow(color: color.opacity(0.75), radius: size * 0.16)
+            .frame(width: size, height: size)
+            .background(RoundedRectangle(cornerRadius: size * 0.26).fill(Theme.screen))
+            .overlay(RoundedRectangle(cornerRadius: size * 0.26).stroke(color.opacity(0.45), lineWidth: 1))
+            .accessibilityHidden(true)
+    }
+}
+
+/// A section's glyph, lit in its colour on a dark tile.
 struct SectionBadge: View {
     let group: WSParamGroup
     var size: CGFloat = 26
@@ -195,18 +294,12 @@ struct SectionBadge: View {
     var body: some View {
         SectionGlyph(group: group)
             .font(.system(size: size * 0.5, weight: .semibold))
-            .foregroundStyle(.white)
             .frame(width: size * 0.58, height: size * 0.5)
-            .frame(width: size, height: size)
-            .background(
-                RoundedRectangle(cornerRadius: size * 0.28)
-                    .fill(LinearGradient(colors: [group.color, group.color.opacity(0.75)], startPoint: .top, endPoint: .bottom))
-            )
-            .accessibilityHidden(true)
+            .modifier(BadgeTile(color: group.color, size: size))
     }
 }
 
-/// A stock symbol, or a short piece of text, on a rounded tile of a colour.
+/// A stock symbol, or a short piece of text, lit in a colour on a dark tile.
 struct IconBadge: View {
     var systemName: String?
     var text: String?
@@ -221,18 +314,14 @@ struct IconBadge: View {
                 Text(text ?? "").font(.system(size: size * 0.5, weight: .heavy, design: .rounded)).minimumScaleFactor(0.6).lineLimit(1)
             }
         }
-        .foregroundStyle(.white)
-        .frame(width: size, height: size)
-        .background(
-            RoundedRectangle(cornerRadius: size * 0.28)
-                .fill(LinearGradient(colors: [color, color.opacity(0.75)], startPoint: .top, endPoint: .bottom))
-        )
-        .accessibilityHidden(true)
+        .modifier(BadgeTile(color: color, size: size))
     }
 }
 
-/// The card the editors are built from: a badge, a title and a line of
-/// explanation in the card's colour, then whatever the card holds.
+/// The card the editors are built from, a module on the chassis: a lit badge,
+/// a title in silkscreen capitals and a line of explanation, then whatever
+/// the card holds. The card's colour shows only as light: in its badge, and
+/// around the card for a moment when it is jumped to.
 struct Card<Badge: View, Accessory: View, Content: View>: View {
     let color: Color
     let title: String
@@ -247,22 +336,22 @@ struct Card<Badge: View, Accessory: View, Content: View>: View {
             HStack(spacing: 8) {
                 badge
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(title).font(.system(size: 13, weight: .bold))
-                    Text(hint).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(2)
+                    SilkLabel(title, size: 14.5)
+                    Text(hint).font(.system(size: 10.5)).foregroundStyle(Theme.silkDim).lineLimit(2)
                 }
                 Spacer(minLength: 4)
                 accessory
             }
             content
         }
-        .padding(10)
+        .padding(12)
         .background(
-            RoundedRectangle(cornerRadius: 12)
-                .fill(Color(nsColor: .controlBackgroundColor))
-                .overlay(RoundedRectangle(cornerRadius: 12).fill(color.opacity(flashed ? 0.16 : 0.05)))
-                .shadow(color: .black.opacity(0.1), radius: 2.5, y: 1)
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Theme.card)
+                .overlay(RoundedRectangle(cornerRadius: 10).fill(color.opacity(flashed ? 0.12 : 0)))
+                .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
         )
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(color.opacity(flashed ? 1 : 0.35), lineWidth: flashed ? 2 : 1))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(flashed ? color : Theme.line, lineWidth: flashed ? 2 : 1))
     }
 }
 

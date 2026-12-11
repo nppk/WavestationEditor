@@ -2,7 +2,8 @@ import SwiftUI
 import WavestationKit
 
 /// The patch editor: one page per oscillator, a page for the mix between them
-/// and a page of facts. Every section has its own colour, picture and card.
+/// and a page of facts, chosen with the six keys under the display. Every
+/// section has its own colour, picture and card.
 struct PatchEditorView: View {
     @EnvironmentObject private var model: AppModel
     let bank: UInt8
@@ -34,6 +35,7 @@ struct PatchEditorView: View {
                 Divider()
                 content(patch)
             }
+            .softKeys(softKeys(patch))
             .onAppear {
                 draftName = patch.name
                 original = patch
@@ -76,6 +78,7 @@ struct PatchEditorView: View {
                     .help("16 characters at most. Press Return to rename.")
                 Spacer()
                 Button("Send Patch…") { model.pendingPatchSend = AppModel.PatchSlot(bank: bank, slot: slot) }
+                    .buttonStyle(.borderedProminent)
                     .fixedSize()
                     .disabled(model.busy)
                     .help("Send this whole patch to the Wavestation's edit buffer")
@@ -105,22 +108,22 @@ struct PatchEditorView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            HStack(spacing: 8) {
-                ForEach(patch.activeWaves, id: \.self) { wave in
-                    WaveTab(target: PatchTarget(bank: bank, slot: slot, wave: wave), selected: tab == .wave(wave)) {
-                        tab = .wave(wave)
-                    }
-                }
-                PageTab(title: "Mix", hint: "Blend the waves", selected: tab == .mix, color: WSParamGroup.mix.color) {
-                    SectionGlyph(group: .mix).frame(width: 14, height: 14)
-                } action: { tab = .mix }
-                PageTab(title: "Info", hint: "Facts and bytes", selected: tab == .info, color: .gray) {
-                    Image(systemName: "info").font(.system(size: 12, weight: .bold))
-                } action: { tab = .info }
-                Spacer(minLength: 0)
-            }
         }
         .padding(12)
+    }
+
+    /// The six keys under the display: one per oscillator, with what it
+    /// plays written above it, then the mix and the facts.
+    private func softKeys(_ patch: WSPatch) -> [SoftKey] {
+        var keys = (0 ..< 4).map { wave -> SoftKey in
+            let active = patch.activeWaves.contains(wave)
+            return SoftKey(label: "WAVE \(WSPatchParams.waveLetters[wave])",
+                           detail: active ? model.waveTitle(PatchTarget(bank: bank, slot: slot, wave: wave)) : "not in use",
+                           lit: tab == .wave(wave), enabled: active) { tab = .wave(wave) }
+        }
+        keys.append(SoftKey(label: "MIX", detail: "Blend", lit: tab == .mix) { tab = .mix })
+        keys.append(SoftKey(label: "INFO", detail: "Facts", lit: tab == .info) { tab = .info })
+        return keys
     }
 
     // MARK: Pages
@@ -150,88 +153,6 @@ struct PatchEditorView: View {
         case .info:
             SlotInspector(list: SlotList(bank: bank, kind: .patch), slot: slot, showsName: false)
         }
-    }
-}
-
-// MARK: - Tabs
-
-/// A tab for one oscillator: its letter in its colour, what it plays and how loud.
-private struct WaveTab: View {
-    @EnvironmentObject private var model: AppModel
-    let target: PatchTarget
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        let color = Theme.waveColor(target.wave)
-        let letter = WSPatchParams.waveLetters[target.wave]
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Text(letter)
-                    .font(.system(size: 14, weight: .heavy, design: .rounded))
-                    .foregroundStyle(.white)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(color))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Wave \(letter)")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                    Text(model.waveTitle(target))
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                    GeometryReader { proxy in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.primary.opacity(0.1))
-                            Capsule().fill(color).frame(width: proxy.size.width * CGFloat(model.value("level", target)) / 99)
-                        }
-                    }
-                    .frame(height: 3)
-                }
-                .frame(width: 104, alignment: .leading)
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: 10).fill(selected ? color.opacity(0.2) : Color.primary.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? color : Color.clear, lineWidth: 1.5))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .help("Everything about oscillator \(letter). The bar is its level.")
-        .accessibilityLabel("Wave \(letter), \(model.waveTitle(target))")
-        .accessibilityAddTraits(selected ? .isSelected : [])
-    }
-}
-
-private struct PageTab<Icon: View>: View {
-    let title: String
-    let hint: String
-    let selected: Bool
-    let color: Color
-    @ViewBuilder let icon: Icon
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                icon
-                    .foregroundStyle(.white)
-                    .frame(width: 26, height: 26)
-                    .background(Circle().fill(color))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.system(size: 12, weight: .semibold))
-                    Text(hint).font(.system(size: 10)).foregroundStyle(.secondary)
-                }
-            }
-            .padding(.horizontal, 9)
-            .padding(.vertical, 6)
-            .frame(minHeight: 47)
-            .background(RoundedRectangle(cornerRadius: 10).fill(selected ? color.opacity(0.2) : Color.primary.opacity(0.05)))
-            .overlay(RoundedRectangle(cornerRadius: 10).stroke(selected ? color : Color.clear, lineWidth: 1.5))
-            .contentShape(RoundedRectangle(cornerRadius: 10))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 

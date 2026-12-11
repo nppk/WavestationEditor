@@ -6,20 +6,14 @@ struct ContentView: View {
     @Environment(\.undoManager) private var undoManager
 
     var body: some View {
-        VStack(spacing: 0) {
-            DisplayHeader()
-            Divider()
-            Group {
-                switch model.page {
-                case .browser: BrowserView()
-                case .edit: EditPage()
-                }
+        WindowFrame {
+            switch model.page {
+            case .browser: BrowserView()
+            case .edit: EditPage()
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Divider()
-            StatusBar()
         }
         .navigationTitle("Wavestation Editor")
+        .toolbarBackground(Theme.chassis, for: .windowToolbar)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("Page", selection: $model.page) {
@@ -104,114 +98,28 @@ struct ContentView: View {
     }
 }
 
-// MARK: - Display
+// MARK: - Window
 
-/// The strip at the top of the window: what is selected, the MIDI connection
-/// and the Live switch, always in the same place on every page.
-struct DisplayHeader: View {
-    @EnvironmentObject private var model: AppModel
-    @Environment(\.colorScheme) private var windowScheme
-    @State private var showMIDI = false
+/// What every window shows: the display and its keys along the top, the page
+/// on show, and the status line. The page says what the six soft keys do.
+struct WindowFrame<Page: View>: View {
+    @ViewBuilder var page: Page
+    @State private var softKeys: [SoftKey] = []
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            HStack(spacing: 2) {
-                stepButton("chevron.left", -1).help("Previous slot")
-                stepButton("chevron.right", 1).help("Next slot")
-            }
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(spacing: 8) {
-                    if let list = model.selection {
-                        BankTag(wire: list.bank)
-                        Text(caption(list))
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
-                    if onSynth {
-                        Label("on the synth", systemImage: "dot.radiowaves.left.and.right")
-                            .font(.caption)
-                            .foregroundStyle(.green)
-                    }
-                }
-                Text(title)
-                    .font(.system(size: 25, weight: .semibold, design: .rounded))
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 12)
-            VStack(alignment: .trailing, spacing: 7) {
-                midiButton
-                LiveToggle()
-                    .help("While on, the Wavestation follows the editor: clicking a performance selects it on the synth, and an open patch is put on part 1 and follows every edit. Only the synth's edit buffer changes.")
-            }
+        VStack(spacing: 0) {
+            DisplayHeader(softKeys: softKeys)
+            Rectangle().fill(Theme.line).frame(height: 1)
+            page
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onSoftKeysChange { softKeys = $0 }
+            Rectangle().fill(Theme.line).frame(height: 1)
+            StatusBar()
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 11)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.display))
-        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Color.white.opacity(0.10), lineWidth: 1))
-        .environment(\.colorScheme, .dark)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-    }
-
-    private func stepButton(_ symbol: String, _ offset: Int) -> some View {
-        Button { model.step(offset) } label: {
-            Image(systemName: symbol)
-                .font(.title3.weight(.semibold))
-                .frame(width: 26, height: 40)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
-        .disabled(model.selection.flatMap { model.names($0) } == nil)
-    }
-
-    private var onSynth: Bool {
-        guard let list = model.selection, list.kind == .performance, let slot = model.selectedSlot else { return false }
-        return model.synthPerformance == AppModel.PatchSlot(bank: list.bank, slot: slot)
-    }
-
-    private func caption(_ list: SlotList) -> String {
-        if let slot = model.selectedSlot {
-            return "\(list.kind.singular.uppercased()) \(String(format: "%02d", slot))"
-        }
-        return list.kind.title.uppercased()
-    }
-
-    private var title: String {
-        guard let list = model.selection else { return "Wavestation" }
-        guard let names = model.names(list) else { return "Not loaded yet" }
-        if let slot = model.selectedSlot, names.indices.contains(slot) {
-            return names[slot].isEmpty ? "(unnamed)" : names[slot]
-        }
-        if model.selectedSlots.isEmpty { return "\(WSBanks.name(wire: list.bank)) \(list.kind.title)" }
-        return "\(model.selectedSlots.count) \(list.kind.title.lowercased()) selected"
-    }
-
-    private var midiButton: some View {
-        Button { showMIDI = true } label: {
-            HStack(spacing: 6) {
-                Circle()
-                    .fill(model.midiActive ? Color.green : Color.secondary.opacity(0.4))
-                    .frame(width: 7, height: 7)
-                Text(portName)
-                Text("ch \(model.channel)").foregroundStyle(.secondary)
-                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
-            }
-            .font(.callout)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("MIDI ports and channel. The dot is green while MIDI is arriving from the synth.")
-        .popover(isPresented: $showMIDI, arrowEdge: .bottom) {
-            MIDISettingsView()
-                .frame(width: 290)
-                .padding(14)
-                .environment(\.colorScheme, windowScheme)
-        }
-    }
-
-    private var portName: String {
-        model.destinations.first { $0.id == model.destinationID }?.name ?? "No MIDI output"
+        .background(Theme.chassis)
+        .tint(Theme.accent)
+        // The instrument is black in any light.
+        .preferredColorScheme(.dark)
     }
 }
 
@@ -256,16 +164,18 @@ struct StatusBar: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            if model.busy { ProgressView().controlSize(.small) }
+            if model.busy { ProgressView().controlSize(.small) } else { LED(color: Theme.ledGreen, on: model.midiActive, size: 6) }
             Text(model.status).lineLimit(1).truncationMode(.tail)
             if model.busy, model.receivedBytes > 0 {
-                Text("\(model.receivedBytes) bytes").monospacedDigit().foregroundStyle(.secondary)
+                Text("\(model.receivedBytes) bytes").font(Theme.number(11)).foregroundStyle(Theme.silkDim)
             }
             Spacer()
         }
-        .font(.callout)
-        .padding(.horizontal, 12)
+        .font(.system(size: 11.5))
+        .foregroundStyle(Theme.silkDim)
+        .padding(.horizontal, 14)
         .padding(.vertical, 6)
+        .background(Theme.chassis)
     }
 }
 
@@ -319,7 +229,7 @@ struct InspectorView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Theme.card)
     }
 }
 

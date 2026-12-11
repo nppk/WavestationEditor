@@ -61,12 +61,44 @@ struct PerformanceView: View {
                 .frame(maxWidth: 1500, alignment: .leading)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .softKeys(softKeys(performance))
             .onAppear {
                 draftName = performance.name
                 selectedPart = model.takePartCameBackFrom() ?? performance.usedParts.first?.index ?? 0
             }
             .onChange(of: performance.name) { draftName = $0 }
         }
+    }
+
+    // MARK: Soft keys
+
+    /// The six keys under the display: step through the parts in use, mute
+    /// or solo the picked one, and open its patch.
+    private func softKeys(_ performance: WSPerformance) -> [SoftKey] {
+        let used = performance.usedParts.map(\.index)
+        let part = performance.parts[selectedPart]
+        let isMuted = part.isUsed && muted.contains(selectedPart)
+        let name = patchName(part)
+        func move(_ offset: Int) {
+            let used = self.performance?.usedParts.map(\.index) ?? []
+            guard !used.isEmpty else { return }
+            guard let at = used.firstIndex(of: selectedPart) else { selectedPart = used[0]; return }
+            selectedPart = used[(at + offset + used.count) % used.count]
+        }
+        return [
+            SoftKey(label: "PART -", enabled: used.count > 1) { move(-1) },
+            SoftKey(label: "PART +", detail: "Part \(selectedPart + 1)", enabled: used.count > 1) { move(1) },
+            SoftKey(label: "MUTE", detail: isMuted ? "muted" : "", lit: isMuted, enabled: part.isUsed) {
+                model.toggleMute(part: selectedPart, bank: bank, slot: slot)
+            },
+            SoftKey(label: "SOLO", enabled: part.isUsed) { model.soloPart(selectedPart, bank: bank, slot: slot) },
+            SoftKey(label: "ALL ON", enabled: !muted.isEmpty) { model.unmuteAll(bank: bank, slot: slot) },
+            SoftKey(label: "PATCH", detail: name ?? "", enabled: name != nil) {
+                if let part = self.performance?.parts[selectedPart] {
+                    model.openPatch(of: part, from: SlotRef(list: list, slot: slot))
+                }
+            },
+        ]
     }
 
     // MARK: Header

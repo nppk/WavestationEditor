@@ -36,12 +36,22 @@ mixes with your real library (`~/Library/Application Support/Wavestation Editor/
 
 ## The window
 
-The layout takes its cues from Korg's software Wavestation: a display strip at
-the top, bank buttons, and a whole bank in view at once.
+The window is dressed like the instrument: a black panel with white
+capital lettering, a grey-green display with six keys under it, and one
+colour of light per section. It is dark in any system appearance. No fonts
+are bundled; the display's lettering is a 5×7 dot font drawn by the app.
 
-- **Display strip.** Bank, slot number and name of whatever is selected, arrows
-  to step to the previous or next slot, the MIDI connection (click it for ports
-  and channel) and the Live switch. It stays put on every page.
+- **Display and keys.** The display shows the page, the bank, and the slot
+  number and name of whatever is selected. Along its bottom edge are the
+  labels of the six keys beneath it, which change with the page: in the
+  browser they choose the kind of slot and the bank and open the editor; in a
+  patch they are Wave A to D, Mix and Info; in a performance they step through
+  the parts, mute or solo one and open its patch; in a wave sequence they step
+  through the steps, add, delete, play and revert. A lit label is the one in
+  force; a faint one does nothing at the moment. To the left are the MIDI
+  indicator (click it for ports and channel) and the DEC and INC keys, which
+  step to the previous or next slot; to the right EXIT, which goes back, and
+  LIVE. It stays put on every page.
 - **Browser** (⌘1). Choose Performances, Patches or Wave Sequences, then a
   bank. Banks are colour-coded: RAM orange, ROM purple, CARD pink, and the same
   colours mark every mention of a bank elsewhere. All slots of the bank are
@@ -288,9 +298,9 @@ steps are moved or retimed.
 
 ## Patch editor
 
-Select a patch in the Browser and open Edit. Each oscillator has a tab in its
-own colour that names what it plays and shows its level; the Mix tab has the
-vector (mix) envelope; Info shows where the patch is used and its raw bytes.
+Select a patch in the Browser and open Edit. Each oscillator has a key under
+the display, with what it plays written above the key's label; the MIX key has
+the vector (mix) envelope; INFO shows where the patch is used and its raw bytes.
 Edits change the library right away; Revert restores the patch as it was when
 it was opened.
 
@@ -319,17 +329,19 @@ The graphs are sketches of the settings, not measurements: their time and
 frequency scales are not the synth's. Which side positive pan amounts and mix
 values lean to follows the usual convention and has not been checked by ear.
 
-Numbers are bars: click or drag to set one, hold Option while dragging for
-fine steps, or use the arrows beside it. A modulation source and its amount
+Numbers are thin sliders with the value written beside them: click or drag to
+set one, hold Option while dragging for fine steps, or use the arrows beside
+it. A modulation source and its amount
 share a row; the source is greyed while its amount is 0.
 
-`WS_SNAPSHOT=FOLDER` makes the app draw the patch editor's pages into PNG files
-in that folder and quit without opening a window (`WS_SNAPSHOT_PATCH=BANK:SLOT`
-and `WS_SNAPSHOT_SIZE=1360x760` choose the patch and the size;
-`WS_SNAPSHOT_SEQUENCE=BANK:SLOT` draws the wave sequence editor instead,
-`WS_SNAPSHOT_PLAY=SECONDS` shows its playhead that far into playing, and
-`WS_SNAPSHOT_PERFORMANCE=BANK:SLOT` draws the performance screen). It
-sends nothing to the synth and only reads the library.
+`WS_SNAPSHOT=FOLDER` makes the app draw its window with the patch editor's
+pages into PNG files in that folder and quit without showing it
+(`WS_SNAPSHOT_PATCH=BANK:SLOT` and `WS_SNAPSHOT_SIZE=1360x860` choose the patch
+and the size; `WS_SNAPSHOT_SEQUENCE=BANK:SLOT` draws the wave sequence editor
+instead, `WS_SNAPSHOT_PLAY=SECONDS` shows its playhead that far into playing,
+`WS_SNAPSHOT_PERFORMANCE=BANK:SLOT` draws the performance screen and
+`WS_SNAPSHOT_BROWSER=BANK` the browser). It sends nothing to the synth and
+only reads the library.
 
 - **Live** makes the synth follow the editor. Switching it on points part 1 of
   the performance selected on the synth at the patch's slot, sends the

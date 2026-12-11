@@ -82,6 +82,7 @@ struct WaveSequenceView: View {
             }
             .coordinateSpace(name: Self.space)
             .overlay(alignment: .topLeading) { waveGhost }
+            .softKeys(softKeys(sequence))
             .onAppear {
                 draftName = model.names(list)?[slot] ?? ""
                 original = sequence
@@ -103,6 +104,33 @@ struct WaveSequenceView: View {
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    // MARK: Soft keys
+
+    /// The six keys under the display: step through the steps, add and
+    /// delete, play, and take back every change.
+    private func softKeys(_ sequence: WSWaveSequence) -> [SoftKey] {
+        let count = sequence.steps.count
+        let current = model.selectedSteps.min() ?? 0
+        func move(_ offset: Int) {
+            guard let count = self.sequence?.steps.count, count > 0 else { return }
+            let from = model.selectedSteps.min() ?? 0
+            model.selectedSteps = [(from + offset + count) % count]
+        }
+        return [
+            SoftKey(label: "STEP -", enabled: count > 1) { move(-1) },
+            SoftKey(label: "STEP +", detail: "Step \(current + 1)/\(count)", enabled: count > 1) { move(1) },
+            SoftKey(label: "ADD", enabled: editable) {
+                if let sequence = self.sequence { insert(wave: WSWaveNames.firstWaveNumber, at: sequence.steps.count, in: sequence) }
+            },
+            SoftKey(label: "DELETE", enabled: editable && !model.selectedSteps.isEmpty && count > 1) { model.deleteSelectedSteps() },
+            SoftKey(label: playing ? "STOP" : "PLAY", lit: playing) { togglePlay() },
+            SoftKey(label: "REVERT", enabled: original != nil && original != sequence) {
+                if let original { edit("Revert Wave Sequence") { $0 = original } }
+                model.selectedSteps = [0]
+            },
+        ]
     }
 
     // MARK: Playhead

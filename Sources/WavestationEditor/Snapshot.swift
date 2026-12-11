@@ -2,17 +2,18 @@ import AppKit
 import SwiftUI
 import WavestationKit
 
-/// Draws pages of the patch editor into PNG files without showing a window,
-/// for looking at a change to the interface. Nothing is sent to the synth and
-/// the library is only read.
+/// Draws the window with a page of the editor into PNG files without showing
+/// it, for looking at a change to the interface. Nothing is sent to the synth
+/// and the library is only read.
 ///
 ///     WS_SNAPSHOT=/some/folder WS_SNAPSHOT_PATCH=0:5 "Wavestation Editor.app/Contents/MacOS/WavestationEditor"
 ///
 /// WS_SNAPSHOT_PATCH is a wire bank and a slot; without it the first patch in
 /// the library is used. WS_SNAPSHOT_SEQUENCE (also bank:slot) draws the wave
 /// sequence editor instead, WS_SNAPSHOT_PERFORMANCE (bank:slot) the
-/// performance screen, and WS_SNAPSHOT_PLAY (seconds) shows it that far
-/// into playing. WS_SNAPSHOT_SIZE (say 1100x700) sets the page size.
+/// performance screen, WS_SNAPSHOT_BROWSER (a wire bank) the browser on that
+/// bank's performances, and WS_SNAPSHOT_PLAY (seconds) shows a wave sequence
+/// that far into playing. WS_SNAPSHOT_SIZE (say 1100x700) sets the window size.
 @MainActor
 enum Snapshot {
     static func run(into folder: String) {
@@ -20,7 +21,7 @@ enum Snapshot {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let model = AppModel()
 
-        var size = CGSize(width: 1360, height: 760)
+        var size = CGSize(width: 1360, height: 860)
         if let parts = environment["WS_SNAPSHOT_SIZE"]?.split(separator: "x"), parts.count == 2,
            let width = Double(parts[0]), let height = Double(parts[1]) {
             size = CGSize(width: width, height: height)
@@ -33,11 +34,9 @@ enum Snapshot {
                 FileHandle.standardError.write(Data("No wave sequence at bank \(bank) slot \(slot) in the library.\n".utf8))
                 exit(1)
             }
-            for dark in [false, true] {
-                draw(WaveSequenceView(bank: bank, slot: slot, previewPlayAt: environment["WS_SNAPSHOT_PLAY"].flatMap(Double.init))
-                    .environmentObject(model), size: size, dark: dark,
-                     to: "\(folder)/sequence-\(dark ? "dark" : "light").png")
-            }
+            model.show(SlotList(bank: bank, kind: .waveSequence), slot: slot, page: .edit)
+            draw(WaveSequenceView(bank: bank, slot: slot, previewPlayAt: environment["WS_SNAPSHOT_PLAY"].flatMap(Double.init)),
+                 model, size: size, to: "\(folder)/sequence.png")
             exit(0)
         }
 
@@ -47,10 +46,14 @@ enum Snapshot {
                 FileHandle.standardError.write(Data("No performance at bank \(bank) slot \(slot) in the library.\n".utf8))
                 exit(1)
             }
-            for dark in [false, true] {
-                draw(PerformanceView(bank: bank, slot: slot).environmentObject(model), size: size, dark: dark,
-                     to: "\(folder)/performance-\(dark ? "dark" : "light").png")
-            }
+            model.show(SlotList(bank: bank, kind: .performance), slot: slot, page: .edit)
+            draw(PerformanceView(bank: bank, slot: slot), model, size: size, to: "\(folder)/performance.png")
+            exit(0)
+        }
+
+        if let bank = environment["WS_SNAPSHOT_BROWSER"].flatMap({ UInt8($0) }) {
+            model.show(SlotList(bank: bank, kind: .performance), slot: 0, page: .browser)
+            draw(BrowserView(), model, size: size, to: "\(folder)/browser.png")
             exit(0)
         }
 
@@ -69,23 +72,21 @@ enum Snapshot {
             ("wave-\(WSPatchParams.waveLetters[$0])", .wave($0))
         }
         pages.append(("mix", .mix))
+        model.show(SlotList(bank: bank, kind: .patch), slot: slot, page: .edit)
         for page in pages {
-            for dark in [false, true] {
-                draw(PatchEditorView(bank: bank, slot: slot, tab: page.tab).environmentObject(model), size: size, dark: dark,
-                     to: "\(folder)/\(page.name)-\(dark ? "dark" : "light").png")
-            }
+            draw(PatchEditorView(bank: bank, slot: slot, tab: page.tab), model, size: size, to: "\(folder)/\(page.name).png")
         }
         exit(0)
     }
 
-    private static func draw(_ page: some View, size: CGSize, dark: Bool, to file: String) {
-        let view = page
+    private static func draw(_ page: some View, _ model: AppModel, size: CGSize, to file: String) {
+        let view = WindowFrame { page }
+            .environmentObject(model)
             .frame(width: size.width, height: size.height)
-            .background(Color(nsColor: .windowBackgroundColor))
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless],
                               backing: .buffered, defer: false)
-        window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        window.appearance = NSAppearance(named: .darkAqua)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
         // Let onAppear, geometry readers and scroll views settle.

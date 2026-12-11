@@ -33,9 +33,9 @@ extension AppModel {
 
 // MARK: - Bar slider
 
-/// A number shown as a filled bar with its value written on it. Click or drag
-/// to set it; hold Option while dragging for fine steps. Settings that go both
-/// ways fill from the middle.
+/// A number set on a thin track with a round cap, its value written beside
+/// it. Click or drag to set it; hold Option while dragging for fine steps.
+/// Settings that go both ways fill from the middle.
 struct BarSlider: View {
     @Binding var value: Int
     let range: ClosedRange<Int>
@@ -48,54 +48,61 @@ struct BarSlider: View {
     @State private var fineFrom: Int?
 
     private var bipolar: Bool { range.lowerBound < 0 }
+    private static let cap: CGFloat = 12
 
     var body: some View {
-        GeometryReader { proxy in
-            let width = proxy.size.width
-            let span = CGFloat(max(1, range.upperBound - range.lowerBound))
-            let at = CGFloat(value - range.lowerBound) / span * width
-            let zero = bipolar ? CGFloat(0 - range.lowerBound) / span * width : 0
-            ZStack(alignment: .leading) {
-                Rectangle().fill(Color.primary.opacity(0.08))
-                Rectangle()
-                    .fill(color.opacity(0.5))
-                    .frame(width: max(0, abs(at - zero)))
-                    .offset(x: min(at, zero))
-                if bipolar {
-                    Rectangle().fill(Color.primary.opacity(0.3)).frame(width: 1).offset(x: zero)
-                }
-                Rectangle()
-                    .fill(color)
-                    .frame(width: 3)
-                    .offset(x: min(max(0, at - 1.5), width - 3))
-                Text(text)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .padding(.horizontal, 6)
-                    // The number steps aside when the marker reaches it.
-                    .frame(maxWidth: .infinity, alignment: at > width - 46 ? .leading : .trailing)
-            }
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .contentShape(Rectangle())
-            .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { drag in
-                    if NSEvent.modifierFlags.contains(.option) {
-                        // Fine: four points of travel per step, from where the bar was.
-                        if fineFrom == nil { fineFrom = value }
-                        set((fineFrom ?? value) + Int((drag.translation.width / 4).rounded()))
-                    } else {
-                        fineFrom = nil
-                        set(range.lowerBound + Int((drag.location.x / max(1, width) * span).rounded()))
+        HStack(spacing: 8) {
+            GeometryReader { proxy in
+                let travel = max(1, proxy.size.width - Self.cap)
+                let span = CGFloat(max(1, range.upperBound - range.lowerBound))
+                let at = Self.cap / 2 + CGFloat(value - range.lowerBound) / span * travel
+                let zero = bipolar ? Self.cap / 2 + CGFloat(0 - range.lowerBound) / span * travel : 0
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Theme.line).frame(height: 4)
+                    Capsule()
+                        .fill(color)
+                        .frame(width: max(0, abs(at - zero)), height: 4)
+                        .offset(x: min(at, zero))
+                        .shadow(color: color.opacity(0.55), radius: 3)
+                    if bipolar {
+                        Rectangle().fill(Theme.silkDim).frame(width: 1, height: 10).offset(x: zero)
                     }
+                    Circle()
+                        .fill(Color(hex: 0xF2F3F5))
+                        .frame(width: Self.cap, height: Self.cap)
+                        .shadow(color: .black.opacity(0.7), radius: 1.5, y: 1)
+                        .offset(x: at - Self.cap / 2)
                 }
-                .onEnded { _ in
-                    fineFrom = nil
-                    onEnded?()
-                })
+                .frame(height: proxy.size.height)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0)
+                    .onChanged { drag in
+                        if NSEvent.modifierFlags.contains(.option) {
+                            // Fine: four points of travel per step, from where the cap was.
+                            if fineFrom == nil { fineFrom = value }
+                            set((fineFrom ?? value) + Int((drag.translation.width / 4).rounded()))
+                        } else {
+                            fineFrom = nil
+                            set(range.lowerBound + Int(((drag.location.x - Self.cap / 2) / travel * span).rounded()))
+                        }
+                    }
+                    .onEnded { _ in
+                        fineFrom = nil
+                        onEnded?()
+                    })
+            }
+            .frame(height: 18)
+            .frame(minWidth: 40)
+            // A row that shows its number in a field of its own passes no text.
+            if !text.isEmpty {
+                Text(text)
+                    .font(Theme.number(11.5))
+                    .foregroundStyle(Theme.silk)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: 36, alignment: .trailing)
+            }
         }
-        .frame(height: 18)
-        .frame(minWidth: 44)
         .help("Drag to change. Hold Option for fine steps.")
         .accessibilityElement()
         .accessibilityLabel(label)
@@ -129,7 +136,7 @@ struct ParamRow: View {
         HStack(spacing: 6) {
             Text(label ?? param.label)
                 .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Theme.silkDim)
                 .frame(width: labelWidth, alignment: .leading)
                 .lineLimit(1)
             ParamControl(param: param, target: target)

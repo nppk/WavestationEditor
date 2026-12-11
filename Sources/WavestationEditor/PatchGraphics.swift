@@ -45,7 +45,7 @@ extension GraphicsContext {
     }
 }
 
-/// The dark tile a graph sits on.
+/// The recessed screen a graph is drawn on.
 struct GraphPanel<Content: View>: View {
     let color: Color
     var height: CGFloat = 96
@@ -55,9 +55,12 @@ struct GraphPanel<Content: View>: View {
         content
             .frame(height: height)
             .frame(maxWidth: .infinity)
-            .background(Theme.panel)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).stroke(color.opacity(0.4), lineWidth: 1))
+            .background(Theme.screen)
+            // Set back into the card: darker along its top edge.
+            .overlay(LinearGradient(colors: [Color.black.opacity(0.55), .clear], startPoint: .top, endPoint: UnitPoint(x: 0.5, y: 0.18))
+                .allowsHitTesting(false))
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(color.opacity(0.28), lineWidth: 1))
     }
 }
 

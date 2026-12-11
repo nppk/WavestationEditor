@@ -27,8 +27,33 @@ struct BrowserView: View {
             }
         }
         .coordinateSpace(name: Self.space)
+        .softKeys(softKeys)
         .simultaneousGesture(dragGesture)
         .overlay(alignment: .topLeading) { ghost }
+    }
+
+    // MARK: Soft keys
+
+    /// The six keys under the display: the three kinds of slot, the bank
+    /// before and after this one, and into the editor.
+    private var softKeys: [SoftKey] {
+        func kind(_ label: String, _ kind: WSKind) -> SoftKey {
+            SoftKey(label: label, lit: list.kind == kind) { model.show(SlotList(bank: list.bank, kind: kind)) }
+        }
+        func bank(_ offset: Int) {
+            let banks = model.banks.map(\.wire)
+            let at = banks.firstIndex(of: list.bank) ?? 0
+            model.search = ""
+            model.show(SlotList(bank: banks[(at + offset + banks.count) % banks.count], kind: list.kind))
+        }
+        return [
+            kind("PERFORM", .performance),
+            kind("PATCH", .patch),
+            kind("WAVE SEQ", .waveSequence),
+            SoftKey(label: "BANK -") { bank(-1) },
+            SoftKey(label: "BANK +", detail: WSBanks.name(wire: list.bank)) { bank(1) },
+            SoftKey(label: "EDIT", enabled: model.selectedSlot != nil) { model.page = .edit },
+        ]
     }
 
     // MARK: Dragging a slot
@@ -82,7 +107,7 @@ struct BrowserView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: 7).fill(.regularMaterial))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Color.accentColor, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.accent, lineWidth: 1.5))
             .shadow(radius: 6, y: 2)
             .fixedSize()
             .position(x: drag.location.x + 14, y: drag.location.y - 18)
@@ -125,7 +150,8 @@ struct BrowserView: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 7).fill(Color.primary.opacity(0.06)))
+            .background(RoundedRectangle(cornerRadius: 7).fill(Theme.screen))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(Theme.line, lineWidth: 1))
             .frame(width: 230)
         }
         .padding(.horizontal, 12)
@@ -180,12 +206,12 @@ struct BankButton: View {
             model.show(SlotList(bank: bank.wire, kind: kind))
         } label: {
             HStack(spacing: 4) {
-                Text(bank.name).fontWeight(.semibold)
+                Text(bank.name).font(Theme.silkscreen(13)).tracking(1.6)
                 if !bank.writable {
                     Image(systemName: "lock.fill").font(.caption2)
                 }
             }
-            .foregroundStyle(selected ? Color.white : color)
+            .foregroundStyle(selected ? Color(hex: 0x16120F) : color)
             .padding(.horizontal, 11)
             .padding(.vertical, 4)
             .frame(minWidth: 62)
@@ -242,7 +268,7 @@ struct SlotGrid: View {
             .onAppear { model.gridRows = rows }
             .onChange(of: rows) { model.gridRows = $0 }
         }
-        .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+        .background(Theme.chassis)
     }
 
     private func cell(_ slot: Int) -> some View {
@@ -308,17 +334,18 @@ struct SlotCell: View {
     var body: some View {
         HStack(spacing: 8) {
             Text(String(format: "%02d", ref.slot))
-                .monospacedDigit()
-                .foregroundStyle(selected ? Color.white.opacity(0.75) : Color.secondary)
+                .font(Theme.number(11.5))
+                .foregroundStyle(selected ? Self.onAccent.opacity(0.7) : Theme.silkDim)
                 .frame(width: 22, alignment: .trailing)
             Text(name.isEmpty ? "(unnamed)" : name)
-                .foregroundStyle(selected ? Color.white : (name.isEmpty ? Color.secondary : Color.primary))
+                .fontWeight(selected ? .semibold : .regular)
+                .foregroundStyle(selected ? Self.onAccent : (name.isEmpty ? Theme.silkDim : Theme.silk))
                 .lineLimit(1)
             Spacer(minLength: 4)
             if onSynth {
                 Image(systemName: "dot.radiowaves.left.and.right")
                     .font(.caption)
-                    .foregroundStyle(selected ? Color.white : Color.green)
+                    .foregroundStyle(selected ? Self.onAccent : Theme.ledGreen)
                     .help("The Wavestation is on this performance")
             }
             hint
@@ -326,15 +353,19 @@ struct SlotCell: View {
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RoundedRectangle(cornerRadius: 6).fill(fill))
-        .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.accentColor, lineWidth: targeted ? 2 : 0))
+        .overlay(RoundedRectangle(cornerRadius: 6).stroke(targeted ? Theme.accent : (selected ? Color.clear : Theme.line),
+                                                          lineWidth: targeted ? 2 : 1))
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
     }
 
+    /// Text on the accent colour is dark, as the accent is a bright one.
+    private static let onAccent = Color(hex: 0x16120F)
+
     private var fill: Color {
-        if selected { return .accentColor }
-        if targeted { return Color.accentColor.opacity(0.18) }
-        return Color.primary.opacity(hovering ? 0.09 : 0.035)
+        if selected { return Theme.accent }
+        if targeted { return Theme.accent.opacity(0.18) }
+        return hovering ? Theme.lineBright.opacity(0.6) : Theme.card
     }
 
     private var onSynth: Bool {
@@ -352,7 +383,7 @@ struct SlotCell: View {
                 HStack(spacing: 2.5) {
                     ForEach(parts, id: \.index) { part in
                         Circle()
-                            .fill(selected ? Color.white.opacity(0.9) : Theme.color(interior: part.interiorBank))
+                            .fill(selected ? Self.onAccent.opacity(0.85) : Theme.color(interior: part.interiorBank))
                             .frame(width: 5, height: 5)
                     }
                 }
@@ -365,11 +396,11 @@ struct SlotCell: View {
                     if sequences > 0 {
                         Image(systemName: "waveform.path")
                             .font(.caption2)
-                            .foregroundStyle(selected ? Color.white.opacity(0.9) : Color.secondary)
+                            .foregroundStyle(selected ? Self.onAccent.opacity(0.85) : Theme.silkDim)
                     }
                     ForEach(0 ..< patch.oscillatorCount, id: \.self) { _ in
                         RoundedRectangle(cornerRadius: 1)
-                            .fill(selected ? Color.white.opacity(0.9) : Color.secondary.opacity(0.7))
+                            .fill(selected ? Self.onAccent.opacity(0.85) : Theme.silkDim.opacity(0.8))
                             .frame(width: 5, height: 5)
                     }
                 }
@@ -428,7 +459,7 @@ struct SearchResults: View {
                 }
                 .padding(12)
             }
-            .background(Color(nsColor: .textBackgroundColor).opacity(0.5))
+            .background(Theme.chassis)
         }
     }
 }
