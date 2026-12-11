@@ -15,15 +15,6 @@ struct ContentView: View {
         .navigationTitle("Wavestation Editor")
         .toolbarBackground(Theme.chassis, for: .windowToolbar)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("Page", selection: $model.page) {
-                    Text("Browser").tag(AppModel.Page.browser)
-                    Text("Edit").tag(AppModel.Page.edit)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .help("Browser shows a whole bank. Edit opens the selected slot.")
-            }
             ToolbarItemGroup {
                 Button { model.receiveSelection() } label: {
                     Label("Receive", systemImage: "arrow.down.circle")
@@ -220,7 +211,7 @@ struct InspectorView: View {
     var body: some View {
         Group {
             if model.selectedSlots.count == 1, let slot = model.selectedSlots.first {
-                SlotInspector(list: list, slot: slot, showsEditButton: true)
+                SlotInspector(list: list, slot: slot)
                     .id("\(list.bank)-\(list.kind.rawValue)-\(slot)")
             } else {
                 Text(model.selectedSlots.isEmpty ? "Select a slot to see its details." : "\(model.selectedSlots.count) slots selected")
@@ -240,7 +231,6 @@ struct SlotInspector: View {
     /// The patch editor has its own name field above this view.
     var showsName = true
     /// The browser's side panel offers a way into the editor.
-    var showsEditButton = false
     @State private var draftName = ""
     @State private var showBytes = false
 
@@ -256,10 +246,6 @@ struct SlotInspector: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        if showsEditButton {
-                            Button("Edit") { model.page = .edit }
-                                .help("Open this \(list.kind.singular) in the editor. Double-clicking the slot or pressing Return does the same.")
-                        }
                     }
                 }
 

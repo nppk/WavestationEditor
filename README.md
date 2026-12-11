@@ -44,15 +44,22 @@ are bundled; the display's lettering is a 5×7 dot font drawn by the app.
 - **Display and keys.** The display shows the page, the bank, and the slot
   number and name of whatever is selected. Along its bottom edge are the
   labels of the six keys beneath it, which change with the page: in the
-  browser they choose the kind of slot and the bank and open the editor; in a
+  browser they choose the kind of slot, step through the banks and open the
+  editor; in a
   patch they are Wave A to D, Mix and Info; in a performance they step through
   the parts, mute or solo one and open its patch; in a wave sequence they step
   through the steps, add, delete, play and revert. A lit label is the one in
   force; a faint one does nothing at the moment. To the left are the MIDI
   indicator (click it for ports and channel) and the DEC and INC keys, which
-  step to the previous or next slot; to the right EXIT, which goes back, and
-  LIVE. It stays put on every page.
-- **Browser** (⌘1). Choose Performances, Patches or Wave Sequences, then a
+  step to the previous or next slot; to the right EXIT, which goes back (from
+  a patch opened out of a performance to that performance, otherwise to the
+  browser), and LIVE. It stays put on every page. Each way of getting around
+  has one control: the keys choose the kind of slot and the page. The bank is
+  the exception: the BANK − and BANK + keys step through the banks, and the
+  bank buttons pick one directly and take a dragged slot. Otherwise, what a
+  key does is not also a button on the page.
+- **Browser** (⌘1). Choose Performances, Patches or Wave Sequences with the
+  keys under the display, then a
   bank. Banks are colour-coded: RAM orange, ROM purple, CARD pink, and the same
   colours mark every mention of a bank elsewhere. All slots of the bank are
   laid out in columns, read downwards. The dots at the right of a performance
@@ -75,18 +82,18 @@ are bundled; the display's lettering is a 5×7 dot font drawn by the app.
   - **Parts.** The eight parts, each with its bank, patch, the waves its
     patch plays (dots lettered A to D), its level as a bar, its transpose and
     its key range as a stretch of a bar. Click a part to pick it; double-click
-    it, or press Edit Patch, to open its patch in the patch editor below.
+    it, or press the PATCH key, to open its patch in the patch editor below.
   - **Part card.** The picked part in its colour: the patch's name and, for
     each of its waves, a picture of the wave or the steps of its wave
     sequence; then level, transpose, detune, key range, velocity range, delay
-    and how voices are given out (polyphonic or unison), with Edit Patch,
-    Mute and Solo.
+    and how voices are given out (polyphonic or unison). The MUTE,
+    SOLO and PATCH keys under the display act on the picked part.
   - **Key Zones** and **Velocity Zones.** One bar per part on a dark panel,
     with a keyboard under the key zones. The picked part glows and its keys
     are tinted on the keyboard; a click on a bar picks that part.
   - Part settings are shown as stored, not yet editable.
   - **M** mutes a part; Option-click M leaves that part playing alone (again
-    to unmute everything), and Unmute All clears the mutes. Mutes are for
+    to unmute everything), and the ALL ON key clears the mutes. Mutes are for
     listening: they last until the app quits and are not stored in the library
     or on the synth. With Live on and the synth on that performance, the
     library's version of the performance is sent to the synth's edit buffer
@@ -105,8 +112,8 @@ are bundled; the display's lettering is a 5×7 dot font drawn by the app.
     `swift run wstool seq FILE.syx STEP...` runs small steps against the
     synth (select a performance, send one with parts out of use, play a
     key); the steps are listed in the source.
-  - Double-click a part, or use its Edit Patch button, to open the patch it
-    plays; the patch editor then has a button back to the performance.
+  - Double-click a part, or pick it and press the PATCH key, to open the patch
+    it plays; EXIT then leads back to the performance.
 
 Dragging between banks has not been exercised yet; swapping within a bank,
 undo, search, keyboard stepping and the editor pages have.
@@ -144,9 +151,9 @@ name shows the whole sequence at a glance.
   are bars to drag (Option-drag for fine steps), each with a field for typing
   the number and a stepper; Gate is a switch (the step holds for as long as
   the key is down).
-- **Play.** The Play button on the Steps card runs a playhead along the row:
+- **Play.** The PLAY key under the display runs a playhead along the row:
   the step that is playing lights up, a line sweeps through it, and the words
-  beside the button say which step and which pass through the loop it is on.
+  on the Steps card say which step and which pass through the loop it is on.
   When playing goes back to the start of the loop a spark flies along the
   loop bracket; with a back-and-forth loop the line runs backwards and a ring
   opens where it turns. A gate step glows until Stop is pressed, and a

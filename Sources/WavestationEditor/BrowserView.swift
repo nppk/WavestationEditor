@@ -50,8 +50,8 @@ struct BrowserView: View {
             kind("PERFORM", .performance),
             kind("PATCH", .patch),
             kind("WAVE SEQ", .waveSequence),
-            SoftKey(label: "BANK -") { bank(-1) },
-            SoftKey(label: "BANK +", detail: WSBanks.name(wire: list.bank)) { bank(1) },
+            SoftKey(label: "BANK -", help: "The bank before this one") { bank(-1) },
+            SoftKey(label: "BANK +", detail: WSBanks.name(wire: list.bank), help: "The bank after this one") { bank(1) },
             SoftKey(label: "EDIT", enabled: model.selectedSlot != nil) { model.page = .edit },
         ]
     }
@@ -119,15 +119,6 @@ struct BrowserView: View {
 
     private var controls: some View {
         HStack(spacing: 14) {
-            Picker("Kind", selection: Binding(
-                get: { list.kind },
-                set: { model.show(SlotList(bank: list.bank, kind: $0)) })) {
-                ForEach(WSKind.allCases) { Text($0.title).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-
             HStack(spacing: 6) {
                 ForEach(model.banks) { bank in
                     BankButton(bank: bank, kind: list.kind, selected: bank.wire == list.bank && model.search.isEmpty,

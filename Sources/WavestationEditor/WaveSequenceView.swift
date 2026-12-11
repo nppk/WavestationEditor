@@ -121,12 +121,16 @@ struct WaveSequenceView: View {
         return [
             SoftKey(label: "STEP -", enabled: count > 1) { move(-1) },
             SoftKey(label: "STEP +", detail: "Step \(current + 1)/\(count)", enabled: count > 1) { move(1) },
-            SoftKey(label: "ADD", enabled: editable) {
+            SoftKey(label: "ADD", enabled: editable,
+                    help: "Add a step at the end. Dragging a wave in from the list puts it wherever you drop it.") {
                 if let sequence = self.sequence { insert(wave: WSWaveNames.firstWaveNumber, at: sequence.steps.count, in: sequence) }
             },
-            SoftKey(label: "DELETE", enabled: editable && !model.selectedSteps.isEmpty && count > 1) { model.deleteSelectedSteps() },
-            SoftKey(label: playing ? "STOP" : "PLAY", lit: playing) { togglePlay() },
-            SoftKey(label: "REVERT", enabled: original != nil && original != sequence) {
+            SoftKey(label: "DELETE", enabled: editable && !model.selectedSteps.isEmpty && count > 1,
+                    help: "Delete the selected steps") { model.deleteSelectedSteps() },
+            SoftKey(label: playing ? "STOP" : "PLAY", lit: playing,
+                    help: "Shows how the sequence moves through its steps and its loop. With Live on and the synth playing this sequence, it also holds a note there so you hear it.") { togglePlay() },
+            SoftKey(label: "REVERT", enabled: original != nil && original != sequence,
+                    help: "Undo every change made since this wave sequence was opened") {
                 if let original { edit("Revert Wave Sequence") { $0 = original } }
                 model.selectedSteps = [0]
             },
@@ -307,12 +311,6 @@ struct WaveSequenceView: View {
                 .help("The whole sequence at a glance: wider is longer, taller is louder")
             Spacer()
             poolMeter
-            Button("Revert") {
-                if let original { edit("Revert Wave Sequence") { $0 = original } }
-                model.selectedSteps = [0]
-            }
-            .disabled(original == nil || original == sequence)
-            .help("Undo every change made since this wave sequence was opened")
         }
     }
 
@@ -390,30 +388,14 @@ struct WaveSequenceView: View {
             .controlSize(.small)
         } content: {
             HStack(spacing: 10) {
-                Group {
-                    Button { insert(wave: WSWaveNames.firstWaveNumber, at: sequence.steps.count, in: sequence) } label: {
-                        Label("Add Step", systemImage: "plus")
-                    }
-                    .help("Add a step at the end. Dragging a wave in from the list puts it wherever you drop it.")
-                    Button {
-                        if let last = model.selectedSteps.max() { insertCopy(of: last, in: sequence) }
-                    } label: {
-                        Label("Duplicate", systemImage: "plus.square.on.square")
-                    }
-                    .disabled(model.selectedSteps.isEmpty)
-                    Button { model.deleteSelectedSteps() } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                    .disabled(model.selectedSteps.isEmpty || sequence.steps.count <= 1)
+                // Adding, deleting and playing are on the keys under the display.
+                Button {
+                    if let last = model.selectedSteps.max() { insertCopy(of: last, in: sequence) }
+                } label: {
+                    Label("Duplicate", systemImage: "plus.square.on.square")
                 }
-                .disabled(!editable)
-                Divider().frame(height: 16)
-                Button { togglePlay() } label: {
-                    Label(playing ? "Stop" : "Play", systemImage: playing ? "stop.fill" : "play.fill")
-                        .frame(minWidth: 44)
-                }
-                .tint(Self.loopColor)
-                .help("Shows how the sequence moves through its steps and its loop. With Live on and the synth playing this sequence, it also holds a note there so you hear it.")
+                .disabled(model.selectedSteps.isEmpty || !editable)
+                .help("Put a copy of the selected step after it")
                 if let run {
                     WavePlayReadout(sequence: sequence, run: run, color: Self.loopColor)
                 }

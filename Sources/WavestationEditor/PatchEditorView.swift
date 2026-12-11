@@ -56,13 +56,6 @@ struct PatchEditorView: View {
     private func header(_ patch: WSPatch) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                if let origin = model.returnTo, let name = model.names(origin.list).flatMap({ $0.indices.contains(origin.slot) ? $0[origin.slot] : nil }) {
-                    Button { model.goBack() } label: {
-                        Label(name.isEmpty ? "Back" : name, systemImage: "chevron.left")
-                    }
-                    .fixedSize()
-                    .help("Back to the performance this patch was opened from")
-                }
                 BankTag(wire: bank)
                 Text("patch \(String(format: "%02d", slot))")
                     .font(.caption)

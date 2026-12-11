@@ -88,11 +88,12 @@ struct PerformanceView: View {
         return [
             SoftKey(label: "PART -", enabled: used.count > 1) { move(-1) },
             SoftKey(label: "PART +", detail: "Part \(selectedPart + 1)", enabled: used.count > 1) { move(1) },
-            SoftKey(label: "MUTE", detail: isMuted ? "muted" : "", lit: isMuted, enabled: part.isUsed) {
+            SoftKey(label: "MUTE", detail: isMuted ? "muted" : "", lit: isMuted, enabled: part.isUsed,
+                    help: "Mute or unmute the picked part") {
                 model.toggleMute(part: selectedPart, bank: bank, slot: slot)
             },
-            SoftKey(label: "SOLO", enabled: part.isUsed) { model.soloPart(selectedPart, bank: bank, slot: slot) },
-            SoftKey(label: "ALL ON", enabled: !muted.isEmpty) { model.unmuteAll(bank: bank, slot: slot) },
+            SoftKey(label: "SOLO", enabled: part.isUsed, help: "Mute every part but the picked one") { model.soloPart(selectedPart, bank: bank, slot: slot) },
+            SoftKey(label: "ALL ON", enabled: !muted.isEmpty, help: "Unmute every part") { model.unmuteAll(bank: bank, slot: slot) },
             SoftKey(label: "PATCH", detail: name ?? "", enabled: name != nil) {
                 if let part = self.performance?.parts[selectedPart] {
                     model.openPatch(of: part, from: SlotRef(list: list, slot: slot))
@@ -162,8 +163,6 @@ struct PerformanceView: View {
                     .padding(.vertical, 3)
                     .background(Capsule().fill((heard ? Color.orange : Color.secondary).opacity(0.18)))
                     .foregroundStyle(heard ? Color.orange : Color.secondary)
-                Button("Unmute All") { model.unmuteAll(bank: bank, slot: slot) }
-                    .controlSize(.small)
             }
         }
     }
@@ -177,12 +176,11 @@ struct PerformanceView: View {
         static let level: CGFloat = 104
         static let transpose: CGFloat = 54
         static let keys: CGFloat = 150
-        static let button: CGFloat = 82
     }
 
     private func partsCard(_ performance: WSPerformance) -> some View {
         Card(color: Self.partsColor, title: "Parts",
-             hint: "M mutes a part, Option-click M to hear it alone. Double-click a part to open its patch.") {
+             hint: "M mutes a part, Option-click M to hear it alone. The PATCH key or a double-click opens a part's patch.") {
             IconBadge(systemName: "square.stack.3d.up.fill", color: Self.partsColor)
         } accessory: {
             muteSummary(performance)
@@ -195,7 +193,6 @@ struct PerformanceView: View {
                     Text("Level").frame(width: Column.level, alignment: .leading)
                     Text("Transpose").frame(width: Column.transpose, alignment: .leading)
                     Text("Keys").frame(width: Column.keys, alignment: .leading)
-                    Spacer().frame(width: Column.button)
                 }
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
@@ -258,10 +255,6 @@ struct PerformanceView: View {
                         .frame(width: Column.keys)
                 }
                 .opacity(isMuted ? 0.4 : 1)
-                Button("Edit Patch") { model.openPatch(of: part, from: SlotRef(list: list, slot: slot)) }
-                    .controlSize(.small)
-                    .disabled(name == nil)
-                    .frame(width: Column.button, alignment: .trailing)
             } else {
                 Text("not in use")
                     .font(.system(size: 12))
@@ -350,22 +343,6 @@ struct PerformanceView: View {
             row("Delay") { chip(delay == 0 ? "none" : "\(delay) ms", lit: delay != 0, color) }
             row("Voices") { chip(voices(performance.partKeyAssign(index)), lit: performance.partKeyAssign(index) != .polyphonic, color) }
         }
-        HStack(spacing: 8) {
-            Button {
-                model.openPatch(of: part, from: SlotRef(list: list, slot: slot))
-            } label: {
-                Label("Edit Patch", systemImage: "slider.horizontal.3")
-            }
-            .buttonStyle(.borderedProminent)
-            .tint(color)
-            .disabled(patchName(part) == nil)
-            Button(isMuted ? "Unmute" : "Mute") { model.toggleMute(part: index, bank: bank, slot: slot) }
-            Button("Solo") { model.soloPart(index, bank: bank, slot: slot) }
-                .help("Mutes every other part")
-            Spacer(minLength: 0)
-        }
-        .controlSize(.small)
-        .padding(.top, 2)
     }
 
     private func row(_ label: String, @ViewBuilder _ content: () -> some View) -> some View {

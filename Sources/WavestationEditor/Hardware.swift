@@ -199,6 +199,8 @@ struct SoftKey: Equatable {
     /// Drawn inverted: the page on show, or a switch that is on.
     var lit = false
     var enabled = true
+    /// What the key does, shown when the pointer rests on it.
+    var help = ""
     var action: () -> Void = {}
 
     /// Nothing on the glass and nothing under the key.
@@ -257,7 +259,7 @@ struct DisplayHeader: View {
                             .disabled(!key.enabled)
                             .opacity(key.label.isEmpty ? 0.35 : 1)
                             .accessibilityLabel(key.label.isEmpty ? "Unused key" : key.label)
-                            .help(key.label.isEmpty ? "" : [key.label, key.detail].filter { !$0.isEmpty }.joined(separator: ": "))
+                            .help(key.help.isEmpty ? [key.label, key.detail].filter { !$0.isEmpty }.joined(separator: ": ") : key.help)
                     }
                 }
                 .padding(.horizontal, Self.glassPadding + Self.bezel)
